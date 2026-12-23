@@ -311,7 +311,10 @@ export function editor(app, id) {
   const amount = h('.entry-amount');
   const shortcuts = h('.chips.scroll');
   const notice = h('.notice', { role: 'status' });
-  const tell = (text, action, onaction) => notice.replaceChildren(...(text ? [h('p', {}, text), action && h('button.link', { onclick: onaction }, action)].filter(Boolean) : []));
+  const tell = (text, action, onaction, recorded = false) => {
+    notice.classList.toggle('recorded', recorded);
+    notice.replaceChildren(...(text ? [h('p', {}, text), action && h('button.link', { onclick: onaction }, action)].filter(Boolean) : []));
+  };
   const camera = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true, 'aria-label': 'Foto atau PDF', onchange: () => {
     const files = [...camera.files];
     camera.value = '';
@@ -339,13 +342,14 @@ export function editor(app, id) {
 
   function use(item, force) {
     const { status, match } = entry.fill(item, force);
-    if (status === 'SAME' && !force) return tell(`Sudah tercatat: ${aboutRecorded(ledger, match)}. Yang ini dilewati.`, 'Tetap catat', () => { use(item, true); render(); });
+    if (status === 'SAME' && !force) return tell(`Sudah pernah dicatat: ${aboutRecorded(ledger, match)}. Yang ini dilewati.`, 'Tetap catat', () => { use(item, true); render(); }, true);
     note.value = entry.note;
     tell([
+      status === 'SAME' && `Sudah pernah dicatat: ${aboutRecorded(ledger, match)}.`,
       status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, match)}. Pastikan bukan transaksi yang sama.`,
       !item.clear && 'Nominalnya kurang jelas di foto. Periksa dulu.',
       !item.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
-    ].filter(Boolean).join(' ') || 'Sudah terbaca. Periksa sebentar, lalu simpan.');
+    ].filter(Boolean).join(' ') || 'Sudah terbaca. Periksa sebentar, lalu simpan.', null, null, Boolean(match));
   }
 
   const pickers = h('.pickers');
@@ -437,17 +441,16 @@ export function reviewScreen(app, { items, balanced }) {
     const box = h('input', { type: 'checkbox', checked: it.checked, 'aria-label': `Catat ${it.item.place || 'transaksi'}, ${rupiah(it.item.amount)}`, onchange: () => { it.checked = box.checked; count(); } });
     const category = !isTransfer && h('select.category-pick', { 'aria-label': `Kategori ${it.item.place}`, onchange: () => review.setCategory(it, category.value) },
       h('option', { value: '', selected: !it.categoryId }, 'Tanpa kategori'), ledger.categories(it.type).map((one) => h('option', { value: one.id, selected: one.id === it.categoryId }, one.name)));
+    const recorded = it.status === 'SAME' ? `Sudah pernah dicatat: ${aboutRecorded(ledger, it.match)}${it.attach ? '. Hanya daftar barangnya yang ditambahkan.' : ''}`
+      : it.status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, it.match)}. Centang bila ini transaksi lain.`;
     const warnings = [
-      it.status === 'SAME' && `Sudah ada: ${aboutRecorded(ledger, it.match)}`,
-      it.attach && '. Hanya daftar barangnya yang ditambahkan.',
-      it.status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, it.match)}. Centang bila ini transaksi lain.`,
       it.status !== 'SAME' && !it.item.clear && 'Nominalnya kurang jelas. Centang bila sudah benar.',
       it.status !== 'SAME' && !it.item.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
-    ].filter(Boolean).join(' ').replace(' .', '.');
+    ].filter(Boolean).join(' ');
     return h('.review-row', {}, box, h('.review-text', {},
       h('.review-top', {}, h('b', {}, it.item.place || 'Tanpa nama'), h(`span.amount${it.income ? '.in' : ''}`, {}, `${it.income ? '+' : ''}${rupiah(it.item.amount)}`)),
       h('small', {}, `${dayLabel(it.day)} · ${isTransfer ? `Transfer ${ledger.walletName(it.walletId)} ke ${ledger.walletName(it.toWalletId)}` : ledger.walletName(it.walletId)}${it.basket ? ` · ${it.basket.items.length} barang` : ''}`),
-      warnings && h('small.warn', {}, warnings), it.status !== 'SAME' && category));
+      recorded && h('small.recorded', {}, recorded), warnings && h('small.warn', {}, warnings), it.status !== 'SAME' && category));
   }
 
   function count() {

@@ -311,3 +311,7 @@ dialog::backdrop { background: #03150f8c; }
 
 .item-size[hidden], .more-size[hidden] { display: none; }
 .more-size { justify-self: start; }
+
+/* Transaksi yang sudah pernah dicatat harus langsung terlihat. */
+.notice.recorded, .review-text .recorded { background: color-mix(in srgb, var(--marker) 28%, var(--card)); color: var(--ink); }
+.review-text .recorded { width: 100%; margin: 4px 0; padding: 8px 12px; border-radius: 12px; }

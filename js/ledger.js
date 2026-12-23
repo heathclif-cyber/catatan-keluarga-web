@@ -25,6 +25,9 @@ const DEFAULT_CATEGORIES = [
 export const NO_INCOME = { income: 0, incomeAt: 0, incomePending: false };
 
 const DEBT_CATEGORY = 'Cicilan';
+/** Sebelum ini cicilan yang ditulis sendiri selalu masuk Tagihan. Yang disimpan sesudahnya adalah pilihan pengguna. */
+const DEBT_SPLIT_AT = Date.UTC(2026, 11, 25);
+const DEBT_NOTE = /cicilan|angsuran|kpr|paylater/i;
 const HABIT_WINDOW = 180 * 86_400_000;
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -355,8 +358,7 @@ export class Ledger {
     return !used;
   }
 
-  /** Perubahan hanya berlaku untuk bulan yang belum tercatat. */
-  /** Terpisah dari Tagihan, yang tidak termasuk utang. Dibuat saat cicilan pertama disimpan. */
+  /** Terpisah dari Tagihan, yang tidak termasuk utang. */
   #debtCategory(put) {
     const { householdId } = this.session;
     const categories = this.categories('EXPENSE');
@@ -377,6 +379,24 @@ export class Ledger {
     return id;
   }
 
+  /** Data dari versi lama: cicilan dan catatannya keluar dari Tagihan. Aman dipanggil berulang kali. */
+  #splitDebt() {
+    return this.store.write(({ put }) => {
+      const debt = this.#debtCategory(put);
+      const bills = this.categories('EXPENSE').find((it) => it.name === 'Tagihan')?.id;
+      if (!bills) return;
+      const move = (table, row) => put(table, { ...row, category_id: debt, updated_at: this.#stamp(row), pending: true });
+      const items = this.installments();
+      const ids = new Set(items.map((it) => it.id));
+      for (const it of items) if (it.category_id === bills) move('installments', it);
+      for (const it of this.store.tables.transactions.values()) {
+        if (it.category_id !== bills || it.deleted_at !== null) continue;
+        if (it.installment_id ? ids.has(it.installment_id) : it.updated_at < DEBT_SPLIT_AT && DEBT_NOTE.test(it.note)) move('transactions', it);
+      }
+    });
+  }
+
+  /** Perubahan hanya berlaku untuk bulan yang belum tercatat. */
   async saveInstallment(draft) {
     if (!draft.name.trim() || !(draft.amount >= 1 && draft.amount <= MAX_AMOUNT) || draft.lastMonth < draft.firstMonth) {
       throw new Error('Cicilan tidak valid');
@@ -445,7 +465,8 @@ export class Ledger {
    * Mencatat semua cicilan dan tagihan tetap yang sudah jatuh tempo, termasuk bulan-bulan saat aplikasi tidak dibuka.
    * Aman dipanggil berulang kali. Hasilnya jumlah transaksi baru.
    */
-  recordDueInstallments() {
+  async recordDueInstallments() {
+    await this.#splitDebt();
     return this.store.write(({ put }) => {
       const today = dayFromMillis(this.now());
       let recorded = 0;
