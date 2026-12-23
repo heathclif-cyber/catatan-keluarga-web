@@ -10,7 +10,8 @@ import { DEBT_KINDS, LEVELS, SAFE_CONSUMER, debtSummary, estimateIncome, level, 
 import { health, tenths } from './health.js';
 import { months, nextDue, remaining } from './ledger.js';
 import { rupiah, short, group } from './money.js';
-import { Review, prepareFiles } from './receipt.js';
+import { Review, prepareFiles, resolveItems } from './receipt.js';
+import { basketPanel, pricesPanel } from './shopping.js';
 import { advice, comparison, headline, monthPace, report, syncText } from './summary.js';
 
 const HIDDEN = 'Rp ••••••';
@@ -212,6 +213,7 @@ export function reports(app) {
       h('.month', {}, h('h1', {}, period.label), h('button.round', { onclick: move(-1), 'aria-label': 'Periode sebelumnya' }, icon('prev', 24)),
         h('button.round', { onclick: move(1), disabled: !state.hasNext, 'aria-label': 'Periode berikutnya' }, icon('next', 24))),
       !state.hasNext && healthPanel(app, today()),
+      !state.hasNext && pricesPanel(app),
       max > 0 && panel({ title: `Pengeluaran 6 ${period.unit}` }, h('.history', {}, state.history.map((it, index) =>
         h(`.column${index === 5 ? '.now' : ''}`, { role: 'img', 'aria-label': `${it.period.label}, keluar ${rupiah(it.total)}` },
           h('b', {}, short(it.total)), h('span', { css: { height: `${8 + (84 * it.total) / max}px` } }), h('small', {}, it.period.shortName))))),
@@ -325,7 +327,7 @@ export function editor(app, id) {
       const { items, balanced } = await app.family.readReceipt(await prepareFiles(files));
       // Layarnya bisa sudah ditinggalkan selama menunggu.
       if (!root.isConnected) return;
-      if (items.length > 1) return app.swap('periksa', { items, balanced });
+      if (items.length > 1 || resolveItems(items, ledger, { fallback: entry.walletId })[0].attach) return app.swap('periksa', { items, balanced });
       use(items[0], false);
     } catch (error) {
       if (!(error instanceof FamilyError || error instanceof DOMException)) console.error(error);
@@ -348,6 +350,8 @@ export function editor(app, id) {
 
   const pickers = h('.pickers');
   const grid = h('.grid');
+  let showKeys = false;
+  const basket = h('.basket');
   const save = h('button.main', { onclick: () => app.once(async () => {
     const isNew = !entry.id;
     const saved = await entry.save();
@@ -386,6 +390,12 @@ export function editor(app, id) {
       : categoryOptions(ledger, entry.type).map((it) => h('button.category', {
         'aria-pressed': String(it.id === entry.categoryId), onclick: change(() => { entry.categoryId = entry.categoryId === it.id ? null : it.id; }),
       }, tile(it.icon), h('small', {}, it.name)))));
+    // Tanpa barang, tautannya di bawah kategori supaya tidak mengganggu pencatatan cepat.
+    const hasItems = Boolean(entry.basket?.items.length);
+    basket.classList.toggle('below', !hasItems);
+    // Tombol angka disembunyikan supaya daftar barangnya kelihatan.
+    keypad.hidden = hasItems && !showKeys;
+    basket.replaceChildren(...(entry.type === 'EXPENSE' && !entry.bill ? [basketPanel(ledger, entry, render), keypad.hidden && h('button.link', { onclick: () => { showKeys = true; render(); } }, 'Ubah nominal')].filter(Boolean) : []));
     // Tombol yang belum aktif menyebutkan apa yang kurang.
     save.disabled = reading || Boolean(entry.problem);
     save.textContent = reading ? 'Membaca…' : entry.problem ?? 'Simpan';
@@ -399,7 +409,7 @@ export function editor(app, id) {
       app.back();
       toast('Transaksi dihapus', () => app.act(() => ledger.setDeleted('transactions', entry.id, false)));
     }) }, icon('delete', 24)) : h('span.round')), amount, h('.pad', {}, note), shortcuts, camera,
-  h('.entry-body', {}, h('.entry-scroll', {}, notice, pickers, grid), keypad, save));
+  h('.entry-body', {}, h('.entry-scroll', {}, notice, pickers, basket, grid), keypad, save));
   render();
   if (entry.bill) tell(entry.digits ? 'Nominalnya masih perkiraan. Sesuaikan, lalu simpan.' : 'Isi nominal tagihannya, lalu simpan.');
   return { root };
@@ -414,9 +424,12 @@ export function reviewScreen(app, { items, balanced }) {
   const wallet = h('.review-wallet');
   const lists = h('.page-part');
   const save = h('button.main', { onclick: () => app.once(async () => {
+    const count = review.chosen.length;
     const ids = await review.save();
+    const added = count - ids.length;
     app.back();
-    toast(`${ids.length} transaksi tersimpan`, () => app.act(() => ledger.deleteAll(ids)));
+    if (!ids.length) return toast(`Daftar barang ditambahkan ke ${added} catatan`);
+    toast(`${ids.length} transaksi tersimpan${added ? `, ${added} dilengkapi barangnya` : ''}`, () => app.act(() => ledger.deleteAll(ids)));
   }) });
 
   function row(it) {
@@ -426,28 +439,30 @@ export function reviewScreen(app, { items, balanced }) {
       h('option', { value: '', selected: !it.categoryId }, 'Tanpa kategori'), ledger.categories(it.type).map((one) => h('option', { value: one.id, selected: one.id === it.categoryId }, one.name)));
     const warnings = [
       it.status === 'SAME' && `Sudah ada: ${aboutRecorded(ledger, it.match)}`,
+      it.attach && '. Hanya daftar barangnya yang ditambahkan.',
       it.status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, it.match)}. Centang bila ini transaksi lain.`,
       it.status !== 'SAME' && !it.item.clear && 'Nominalnya kurang jelas. Centang bila sudah benar.',
       it.status !== 'SAME' && !it.item.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
-    ].filter(Boolean).join(' ');
+    ].filter(Boolean).join(' ').replace(' .', '.');
     return h('.review-row', {}, box, h('.review-text', {},
       h('.review-top', {}, h('b', {}, it.item.place || 'Tanpa nama'), h(`span.amount${it.income ? '.in' : ''}`, {}, `${it.income ? '+' : ''}${rupiah(it.item.amount)}`)),
-      h('small', {}, `${dayLabel(it.day)} · ${isTransfer ? `Transfer ${ledger.walletName(it.walletId)} ke ${ledger.walletName(it.toWalletId)}` : ledger.walletName(it.walletId)}`),
+      h('small', {}, `${dayLabel(it.day)} · ${isTransfer ? `Transfer ${ledger.walletName(it.walletId)} ke ${ledger.walletName(it.toWalletId)}` : ledger.walletName(it.walletId)}${it.basket ? ` · ${it.basket.items.length} barang` : ''}`),
       warnings && h('small.warn', {}, warnings), it.status !== 'SAME' && category));
   }
 
   function count() {
     const { length } = review.chosen;
     save.disabled = !length;
-    save.textContent = length ? `Catat ${length} transaksi` : 'Centang yang mau dicatat';
+    save.textContent = length ? (review.chosen.every((it) => it.attach) ? 'Tambahkan daftar barang' : `Catat ${length} transaksi`) : 'Centang yang mau dicatat';
   }
 
   function render() {
-    const { asking, fresh, skipped } = review.sections;
+    const { asking, fresh, attaching, skipped } = review.sections;
     wallet.replaceChildren(picker('Dompet untuk semua', walletOptions(ledger), review.walletId, (id) => { review.setWallet(id); render(); }));
     lists.replaceChildren(...[
       asking.length && panel({ title: `Perlu dicek (${asking.length})` }, asking.map(row)),
       fresh.length && panel({ title: `Baru (${fresh.length})` }, fresh.map(row)),
+      attaching.length && panel({ title: `Dilengkapi barangnya (${attaching.length})` }, attaching.map(row)),
       skipped.length && panel({ title: `Sudah tercatat, dilewati (${skipped.length})` }, skipped.map(row)),
     ].filter(Boolean));
     count();

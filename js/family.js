@@ -1,5 +1,6 @@
 // Grup keluarga dan sinkronisasinya, sama dengan FamilyRepository.kt.
 // Untuk baris yang sama, updated_at terbesar yang menang, di server maupun di HP.
+import { knownNames } from './prices.js';
 import { FamilyError, OfflineError, ServerError, SignedOutError } from './client.js';
 import { toIso, today } from './dates.js';
 import { newId } from './ids.js';
@@ -8,7 +9,7 @@ import { TABLES } from './store.js';
 
 const BATCH = 500;
 /** Naik bila ada jenis data baru, supaya yang dulu terlewat oleh versi lama diambil ulang dari server. */
-const FORMAT = 1;
+const FORMAT = 2;
 
 const STATUS_MESSAGES = {
   already_member: 'Akun ini sudah punya keluarga. Tekan Sinkronkan untuk memuatnya.',
@@ -22,6 +23,7 @@ export class Family {
   #listeners = new Set();
   /** Server yang belum diperbarui belum bisa menerima tagihan; barisnya menunggu di HP. */
   #takesBills = false;
+  #format = 0;
   status = { running: false, lastSuccess: null, problem: null };
 
   constructor(store, ledger, client, now = Date.now) {
@@ -49,6 +51,7 @@ export class Family {
           ...(pdf ? { pdf } : images.length === 1 ? { image: images[0] } : { images }), many: true,
           today: toIso(today()), wallets: this.ledger.wallets().map((it) => it.name),
           categories: this.ledger.categories('EXPENSE').map((it) => it.name), income_categories: this.ledger.categories('INCOME').map((it) => it.name),
+          ...knownNames(this.ledger.purchases()),
         });
       } catch (error) {
         if (error instanceof ServerError && error.message === 'Foto tidak valid') throw new FamilyError('Server belum bisa membaca ini. Perbarui dulu fungsi baca-struk di Supabase.');
@@ -181,7 +184,11 @@ export class Family {
 
   async #fetch(household, since) {
     const page = await this.client.call('sync_pull', { p_household: household, p_since: since });
-    if (page) this.#takesBills = page.bills !== undefined;
+    if (page) {
+      this.#takesBills = page.bills !== undefined;
+      // Naik setiap kali server mengenal data baru.
+      this.#format = Math.min(FORMAT, page.format ?? (this.#takesBills ? 1 : 0));
+    }
     return page;
   }
 
@@ -190,8 +197,8 @@ export class Family {
     for (let since = rev; ;) {
       const page = await this.#fetch(householdId, since);
       if (!page) return false;
-      const isComplete = (this.ledger.session.format ?? 0) >= FORMAT;
-      if (this.#takesBills && !isComplete && since === rev && rev > 0) {
+      const isComplete = (this.ledger.session.format ?? 0) >= this.#format;
+      if (!isComplete && since === rev && rev > 0) {
         rev = 0;
         since = 0;
         continue;
@@ -200,7 +207,7 @@ export class Family {
         this.#receive(write, page);
         const { session, members } = this.ledger;
         const next = { ...session, rev: page.rev, householdName: page.household.name, ...newerIncome(session, page.household) };
-        if (this.#takesBills && !page.more) next.format = FORMAT;
+        if (!page.more) next.format = this.#format;
         const changed = JSON.stringify(next) !== JSON.stringify(session)
           || JSON.stringify(members) !== JSON.stringify(page.household.members);
         if (changed) write.setMeta({ session: next, members: page.household.members });
@@ -221,6 +228,13 @@ export class Family {
           received.kind = own?.kind ?? null;
           // Server baru saja diperbarui dan belum pernah menerima jenis utangnya, jadi dikirim ulang.
           if (received.kind && page.household.income_updated_at !== undefined) {
+            received.updated_at++;
+            received.pending = true;
+          }
+        }
+        if (table === 'transactions' && !received.basket) {
+          received.basket = own?.basket ?? null;
+          if (received.basket && this.#format >= 2) {
             received.updated_at++;
             received.pending = true;
           }

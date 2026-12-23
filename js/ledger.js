@@ -2,6 +2,7 @@
 import { billPayment, paymentId } from './bill.js';
 import { dayFromMillis, dayInMonth, monthOf, startMillis } from './dates.js';
 import { nameId, newId } from './ids.js';
+import { analyse, purchasesOf, renamed } from './prices.js';
 import { MAX_AMOUNT } from './money.js';
 
 const DEFAULT_CATEGORIES = [
@@ -181,6 +182,29 @@ export class Ledger {
   /** Yang mencatat; hanya disebut bila anggota keluarganya lebih dari satu. */
   memberName(id) { return this.members.length > 1 ? this.members.find((it) => it.id === id)?.name ?? null : null; }
 
+  /** Semua barang yang pernah dibeli, terbaru lebih dulu. */
+  purchases() { return this.#once('purchases', () => purchasesOf(this.transactions())); }
+
+  products() { return this.#once('products', () => analyse(this.purchases(), dayFromMillis(this.now()))); }
+
+  /** Menambahkan daftar barang ke transaksi yang sudah tercatat. */
+  attachBasket(id, basket) {
+    return this.store.write(({ put }) => {
+      const row = this.transaction(id);
+      if (row) put('transactions', { ...row, basket, updated_at: this.#stamp(row), pending: true });
+    });
+  }
+
+  /** Mengganti nama barang di semua catatan. Nama yang sudah ada berarti digabungkan. */
+  renameProduct(from, to) {
+    return this.store.write(({ put }) => {
+      for (const row of this.transactions()) {
+        const basket = row.basket && renamed(row.basket, from, to);
+        if (basket) put('transactions', { ...row, basket, updated_at: this.#stamp(row), pending: true });
+      }
+    });
+  }
+
   startOf(day) { return startMillis(day); }
 
   /** Dompet yang terakhir dipakai, atau yang pertama. */
@@ -289,6 +313,7 @@ export class Ledger {
         updated_at: this.#stamp(existing),
         deleted_at: null,
         installment_id: bill?.id ?? existing?.installment_id ?? null,
+        basket: draft.basket ?? existing?.basket ?? null,
         pending: true,
       };
       put('transactions', row);

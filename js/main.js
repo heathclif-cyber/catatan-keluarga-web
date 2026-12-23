@@ -5,12 +5,13 @@ import { h, hideToast, icon, toast } from './dom.js';
 import { Family } from './family.js';
 import { Ledger } from './ledger.js';
 import { Store, openDisk } from './store.js';
+import { pricesScreen, productScreen } from './shopping.js';
 import * as screens from './screens.js';
 
 const TABS = { beranda: ['Beranda', 'home', screens.home], transaksi: ['Transaksi', 'list', screens.transactions], laporan: ['Laporan', 'chart', screens.reports], dompet: ['Dompet', 'wallet', screens.wallets] };
 const PAGES = {
   catat: screens.editor, periksa: screens.reviewScreen, 'ubah-dompet': screens.walletForm, cicilan: screens.installments, 'ubah-cicilan': screens.installmentForm, tagihan: screens.bills, 'ubah-tagihan': screens.billForm, penghasilan: screens.incomeForm,
-  periode: screens.periodScreen, keluarga: screens.familyScreen,
+  harga: pricesScreen, barang: productScreen, periode: screens.periodScreen, keluarga: screens.familyScreen,
 };
 
 const isInstalled = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;

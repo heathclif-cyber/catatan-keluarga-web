@@ -1,6 +1,7 @@
 // Foto struk, tangkapan layar, dan PDF mutasi. Sama dengan Scan.kt dan ReceiptPhoto.kt.
 import { FamilyError } from './client.js';
 import { dayFromMillis, fromIso, today } from './dates.js';
+import { basketOf } from './prices.js';
 
 const LONGEST_SIDE = 2000;
 /** Tangkapan layar panjang dipotong, karena kalau diperkecil sekaligus tulisannya tidak terbaca. */
@@ -73,6 +74,7 @@ const sideOf = (it, row) => (it.type === 'TRANSFER' && row.income ? it.to_wallet
 export function resolveItems(items, ledger, { walletId = null, fallback = null } = {}) {
   const wallets = new Map(ledger.wallets().map((it) => [it.name, it.id]));
   const habits = ledger.habits();
+  const purchases = ledger.purchases();
   const rows = items.map((item) => {
     const known = walletId ?? wallets.get(item.wallet) ?? null;
     const own = known ?? fallback;
@@ -86,7 +88,7 @@ export function resolveItems(items, ledger, { walletId = null, fallback = null }
       item, type, income: Boolean(item.income), known, day: item.date ? fromIso(item.date) : today(),
       walletId: isTransfer && item.income ? other : own, toWalletId: isTransfer ? (item.income ? own : other) : null,
       categoryId: isTransfer ? null : (categories.find((it) => it.id === habit?.categoryId) ?? categories.find((it) => it.name === item.category))?.id ?? null,
-      status: 'NEW', match: null,
+      status: 'NEW', match: null, basket: isTransfer ? null : basketOf(item, purchases),
     };
   });
   if (!rows.length) return rows;
@@ -108,6 +110,8 @@ export function resolveItems(items, ledger, { walletId = null, fallback = null }
   // Yang sama persis dipasangkan dulu, supaya tidak direbut oleh yang hanya mirip.
   for (const row of rows) take(row, 'SAME', ({ it, day }) => day === row.day && (!row.known || sideOf(it, row) === row.known));
   for (const row of rows) if (row.status === 'NEW') take(row, 'SIMILAR', () => true);
+  // Sudah tercatat tanpa daftar barang: catatannya tidak digandakan, barangnya ditambahkan.
+  for (const row of rows) row.attach = row.status === 'SAME' && row.match.type === 'EXPENSE' && Boolean(row.basket) && !row.match.basket;
   return rows;
 }
 
@@ -126,7 +130,7 @@ export class Review {
     this.rows.forEach((row, index) => {
       const old = before?.[index];
       // Pilihan tangan tetap dipakai selama hasil pencocokannya tidak berubah.
-      row.checked = old?.status === row.status ? old.checked : row.status === 'NEW' && row.item.clear && Boolean(row.item.date);
+      row.checked = old?.status === row.status ? old.checked : row.attach || (row.status === 'NEW' && row.item.clear && Boolean(row.item.date));
       if (old?.picked && old.type === row.type) Object.assign(row, { categoryId: old.categoryId, picked: true });
     });
   }
@@ -140,17 +144,20 @@ export class Review {
   setCategory(row, id) { Object.assign(row, { categoryId: id || null, picked: true }); }
 
   get sections() {
-    const skipped = this.rows.filter((it) => it.status === 'SAME');
+    const attaching = this.rows.filter((it) => it.attach);
+    const skipped = this.rows.filter((it) => it.status === 'SAME' && !it.attach);
     const asking = this.rows.filter((it) => it.status === 'SIMILAR' || (it.status === 'NEW' && !(it.item.clear && it.item.date)));
-    return { asking, fresh: this.rows.filter((it) => !skipped.includes(it) && !asking.includes(it)), skipped };
+    return { asking, fresh: this.rows.filter((it) => !skipped.includes(it) && !asking.includes(it) && !it.attach), attaching, skipped };
   }
 
   get chosen() { return this.rows.filter((it) => it.checked && it.walletId); }
 
-  save() {
+  /** Nomor transaksi yang baru; yang hanya ditambahi daftar barang tidak ikut. */
+  async save() {
     const noon = 12 * 3_600_000;
-    return this.ledger.saveAll(this.chosen.map((it) => ({
-      type: it.type, amount: it.item.amount, walletId: it.walletId, toWalletId: it.toWalletId, categoryId: it.categoryId, note: it.item.place,
+    for (const it of this.chosen) if (it.attach) await this.ledger.attachBasket(it.match.id, it.basket);
+    return this.ledger.saveAll(this.chosen.filter((it) => !it.attach).map((it) => ({
+      type: it.type, amount: it.item.amount, walletId: it.walletId, toWalletId: it.toWalletId, categoryId: it.categoryId, note: it.item.place, basket: it.basket,
       occurredAt: Math.min(this.ledger.startOf(it.day) + noon, Math.max(this.ledger.now(), this.ledger.startOf(it.day))),
     })));
   }

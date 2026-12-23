@@ -17,14 +17,14 @@ export class Entry {
     if (row) {
       Object.assign(this, {
         id: row.id, type: row.type, digits: String(row.amount), walletId: row.wallet_id, toWalletId: row.to_wallet_id,
-        categoryId: row.category_id, note: row.note, occurredAt: row.occurred_at,
+        categoryId: row.category_id, note: row.note, occurredAt: row.occurred_at, basket: row.basket ?? null,
       });
       return;
     }
     const wallets = ledger.wallets().map((it) => it.id);
     Object.assign(this, {
       id: null, type: 'EXPENSE', digits: '', walletId: ledger.usualWalletId(), toWalletId: null,
-      categoryId: null, note: '', occurredAt: ledger.now(),
+      categoryId: null, note: '', occurredAt: ledger.now(), basket: null,
     });
     const item = bill && ledger.bills().find((it) => it.id === bill.id);
     if (!item) return;
@@ -92,8 +92,16 @@ export class Entry {
     this.#last = null;
     this.setDay(found.day);
     const { type, walletId, toWalletId, categoryId } = found;
-    Object.assign(this, { type, walletId, toWalletId, categoryId, digits: String(item.amount), note: item.place });
+    Object.assign(this, { type, walletId, toWalletId, categoryId, digits: String(item.amount), note: item.place, basket: found.basket });
     return found;
+  }
+
+  setItems(items) {
+    const total = items.reduce((sum, it) => sum + it.total, 0);
+    const before = this.basket?.items.reduce((sum, it) => sum + it.total, 0) ?? 0;
+    // Nominal ikut terisi selama belum diubah sendiri.
+    if (!this.id && (!this.digits || Number(this.digits) === before)) this.digits = total ? String(total) : '';
+    this.basket = { store: '', complete: true, ...this.basket, items: items.slice(0, 100) };
   }
 
   setType(type) {
@@ -120,6 +128,7 @@ export class Entry {
     return this.ledger.save({
       bill: this.bill, id: this.id, type: this.type, amount: Number(this.digits), walletId: this.walletId, toWalletId: this.toWalletId,
       categoryId: this.categoryId, note, occurredAt: this.occurredAt,
+      basket: this.basket && { ...this.basket, store: this.basket.store || note.trim() },
     });
   }
 }
