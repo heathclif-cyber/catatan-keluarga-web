@@ -1,5 +1,6 @@
 // Foto struk, tangkapan layar, dan PDF mutasi. Sama dengan Scan.kt dan ReceiptPhoto.kt.
 import { FamilyError } from './client.js';
+import { cardPayment } from './card.js';
 import { dayFromMillis, fromIso, today } from './dates.js';
 import { installmentNumber } from './numbered.js';
 import { basketOf } from './prices.js';
@@ -64,6 +65,8 @@ export async function prepareFiles(files) {
 
 /** Transaksi tercatat [it] searah dengan [row]; transfer dilihat dari sisi dompetnya. */
 const isSameWay = (it, row) => it.type === 'TRANSFER' || it.type === (row.income ? 'INCOME' : 'EXPENSE');
+/** Pembayaran kartu yang dulu dicatat sebagai pengeluaran dari bank, atau pemasukan di kartu. */
+const isOtherSide = (it, row) => row.paysCard && it.type !== 'TRANSFER' && it.wallet_id !== row.own;
 const sideOf = (it, row) => (it.type === 'TRANSFER' && row.income ? it.to_wallet_id : it.wallet_id);
 
 /**
@@ -71,22 +74,26 @@ const sideOf = (it, row) => (it.type === 'TRANSFER' && row.income ? it.to_wallet
  * SAME: nominal, hari, dan dompetnya sama, jadi dilewati. SIMILAR: nominalnya sama tetapi harinya selisih
  * paling banyak tiga atau dompetnya beda, jadi ditanyakan.
  * [walletId] dompet pilihan pengguna untuk semuanya; [fallback] dipakai bila dompetnya tidak diketahui.
+ * [payers] dompet lawan yang dipilih pengguna untuk pembayaran kartu, sesuai urutan [items].
  */
-export function resolveItems(items, ledger, { walletId = null, fallback = null } = {}) {
-  const wallets = new Map(ledger.wallets().map((it) => [it.name, it.id]));
+export function resolveItems(items, ledger, { walletId = null, fallback = null, payers = [] } = {}) {
+  const all = ledger.wallets();
+  const wallets = new Map(all.map((it) => [it.name, it.id]));
+  const payer = ledger.usualPayerId();
   const habits = ledger.habits();
   const purchases = ledger.purchases();
-  const rows = items.map((item) => {
+  const rows = items.map((item, index) => {
     const known = walletId ?? wallets.get(item.wallet) ?? null;
     const own = known ?? fallback;
-    const other = wallets.get(item.other) ?? null;
+    const paid = cardPayment(item, own, all, payer);
+    const other = (paid && payers[index]) ?? wallets.get(item.other) ?? paid?.id ?? null;
     const isTransfer = Boolean(other && own && other !== own);
     const type = isTransfer ? 'TRANSFER' : item.income ? 'INCOME' : 'EXPENSE';
     const categories = ledger.categories(type);
     // Kategori yang pernah dipilih untuk nama yang sama mengalahkan tebakan AI.
     const habit = habits.find((it) => it.type === type && item.place && it.note.toLowerCase() === item.place.toLowerCase());
     return {
-      item, type, income: Boolean(item.income), known, day: item.date ? fromIso(item.date) : today(),
+      item, type, income: Boolean(item.income), known, own, paysCard: isTransfer && Boolean(paid), day: item.date ? fromIso(item.date) : today(),
       walletId: isTransfer && item.income ? other : own, toWalletId: isTransfer ? (item.income ? own : other) : null,
       categoryId: isTransfer ? null : (categories.find((it) => it.id === habit?.categoryId) ?? categories.find((it) => it.name === item.category))?.id ?? null,
       status: 'NEW', match: null, basket: isTransfer ? null : basketOf(item, purchases),
@@ -104,15 +111,15 @@ export function resolveItems(items, ledger, { walletId = null, fallback = null }
   }
   const take = (row, status, fits) => {
     const near = byAmount.get(row.item.amount) ?? [];
-    const found = near.filter((one) => isSameWay(one.it, row) && Math.abs(one.day - row.day) <= 3 && fits(one))
+    const found = near.filter((one) => Math.abs(one.day - row.day) <= 3 && fits(one))
       .sort((a, b) => Math.abs(a.day - row.day) - Math.abs(b.day - row.day))[0];
     if (!found) return;
     near.splice(near.indexOf(found), 1);
     Object.assign(row, { status, match: found.it });
   };
   // Yang sama persis dipasangkan dulu, supaya tidak direbut oleh yang hanya mirip.
-  for (const row of rows) take(row, 'SAME', ({ it, day }) => day === row.day && (!row.known || sideOf(it, row) === row.known));
-  for (const row of rows) if (row.status === 'NEW') take(row, 'SIMILAR', () => true);
+  for (const row of rows) take(row, 'SAME', ({ it, day }) => isSameWay(it, row) && day === row.day && (!row.known || sideOf(it, row) === row.known));
+  for (const row of rows) if (row.status === 'NEW') take(row, 'SIMILAR', ({ it }) => isSameWay(it, row) || isOtherSide(it, row));
   // Sudah tercatat tanpa daftar barang: catatannya tidak digandakan, barangnya ditambahkan.
   for (const row of rows) row.attach = row.status === 'SAME' && row.match.type === 'EXPENSE' && Boolean(row.basket) && !row.match.basket;
   return rows;
@@ -124,12 +131,14 @@ export class Review {
     this.ledger = ledger;
     this.items = items;
     this.fallback = ledger.usualWalletId();
+    this.payers = [];
     this.setWallet(null);
   }
 
   setWallet(walletId) {
     const before = this.rows;
-    this.rows = resolveItems(this.items, this.ledger, { walletId, fallback: this.fallback });
+    this.pickedWallet = walletId;
+    this.rows = resolveItems(this.items, this.ledger, { walletId, fallback: this.fallback, payers: this.payers });
     this.rows.forEach((row, index) => {
       const old = before?.[index];
       // Pilihan tangan tetap dipakai selama hasil pencocokannya tidak berubah.
@@ -137,6 +146,12 @@ export class Review {
       if (old) row.asDebt = old.asDebt;
       if (old?.picked && old.type === row.type) Object.assign(row, { categoryId: old.categoryId, picked: true });
     });
+  }
+
+  /** Mengganti dompet lawan sebuah pembayaran kartu. */
+  setPayer(row, id) {
+    this.payers[this.rows.indexOf(row)] = id;
+    this.setWallet(this.pickedWallet);
   }
 
   /** Dompet yang sama untuk semuanya, atau null bila campuran. */

@@ -173,7 +173,8 @@ nav { position: fixed; left: 0; right: 0; bottom: 0; max-width: 560px; margin: a
 .form .total { padding: 0 8px; }
 .stack { display: grid; gap: 12px; padding: 0 16px 14px; }
 .stack .wallet { width: 100%; }
-.stack + .tonal { margin-left: 16px; }
+.page:not(.form) > .tonal { margin-left: 16px; }
+.page:not(.form) > .panel + .tonal { margin-top: 14px; }
 .field { display: grid; gap: 6px; font-size: 14px; font-weight: 500; color: var(--soft); }
 .field input { width: 100%; height: 54px; padding: 0 16px; border: 1px solid var(--outline); border-radius: 14px; background: none; color: var(--ink); font-size: 16px; font-weight: 400; appearance: none; -webkit-appearance: none; }
 .form > .error:empty { display: none; }
@@ -317,3 +318,8 @@ dialog::backdrop { background: #03150f8c; }
 .debt-pick { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 14px; font-weight: 600; color: var(--primary); }
 .debt-pick input { width: 20px; height: 20px; margin: 0; accent-color: var(--primary); }
 .review-text .recorded { width: 100%; margin: 4px 0; padding: 8px 12px; border-radius: 12px; }
+.wallet b small { display: block; font-size: 12px; font-weight: 500; opacity: .85; }
+.fee-total { margin: 0 0 4px; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.detail.fee { padding: 6px 18px; text-align: left; }
+.payer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 14px; color: var(--soft); }
+.switch[hidden] { display: none; }

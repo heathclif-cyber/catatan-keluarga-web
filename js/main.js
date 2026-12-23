@@ -16,6 +16,14 @@ const PAGES = {
 
 const isInstalled = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// Chrome menawarkan pemasangan sekali, biasanya sebelum layarnya siap, jadi disimpan sampai tombolnya ditekan.
+let offer = null;
+let onOffer = () => {};
+const setOffer = (event) => { offer = event; onOffer(); };
+addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); setOffer(event); });
+addEventListener('appinstalled', () => setOffer(null));
+
 const here = () => new URL('./', location.href).href.split(/[?#]/)[0];
 
 async function start() {
@@ -51,6 +59,14 @@ async function start() {
   let working = false;
   const app = {
     ledger, family, act, canInstall: isApple && !isInstalled,
+    /** Terisi bila browser bisa memasang aplikasinya langsung, misalnya Chrome di Android. */
+    get install() {
+      return offer && (async () => {
+        const asked = offer;
+        setOffer(null);
+        await asked.prompt();
+      });
+    },
     /** Ketukan ganda tidak boleh menyimpan dua kali. */
     async once(block) {
       if (working) return;
@@ -109,6 +125,7 @@ async function start() {
     clearTimeout(soon);
     soon = setTimeout(() => { if (family.pendingCount() > 0) sync(); }, 1500);
   });
+  onOffer = () => screen?.update?.();
   family.onStatus(() => screen.onStatus?.());
 
   const sync = async () => {

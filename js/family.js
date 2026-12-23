@@ -9,7 +9,7 @@ import { TABLES } from './store.js';
 
 const BATCH = 500;
 /** Naik bila ada jenis data baru, supaya yang dulu terlewat oleh versi lama diambil ulang dari server. */
-const FORMAT = 2;
+const FORMAT = 3;
 
 const STATUS_MESSAGES = {
   already_member: 'Akun ini sudah punya keluarga. Tekan Sinkronkan untuk memuatnya.',
@@ -242,6 +242,13 @@ export class Family {
         if (table === 'wallets' && typeof received.is_savings !== 'boolean') {
           received.is_savings = own?.is_savings ?? false;
           if (received.is_savings && this.#takesBills) {
+            received.updated_at++;
+            received.pending = true;
+          }
+        }
+        if (table === 'wallets' && typeof received.due_day !== 'number') {
+          received.due_day = own?.due_day ?? 0;
+          if (received.due_day && this.#format >= 3) {
             received.updated_at++;
             received.pending = true;
           }

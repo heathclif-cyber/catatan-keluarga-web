@@ -1,4 +1,5 @@
 // Aturan pencatatan, sama dengan LedgerRepository.kt dan Installments.kt di Android.
+import { cardStatus, isCard, isCardFee } from './card.js';
 import { billPayment, paymentId } from './bill.js';
 import { dayFromMillis, dayInMonth, monthOf, parts, startMillis } from './dates.js';
 import { nameId, newId } from './ids.js';
@@ -137,6 +138,29 @@ export class Ledger {
         .sort((a, b) => a.created_at - b.created_at || byText(a.id, b.id))
         .map((wallet) => ({ ...wallet, balance: wallet.initial_balance + (totals.get(wallet.id) ?? 0) }));
     });
+  }
+
+  /** Kartu kredit beserta tagihannya, yang paling dekat jatuh temponya lebih dulu. */
+  cards(today = dayFromMillis(this.now())) {
+    const since = startMillis(today - 90);
+    return this.wallets().filter(isCard).map((wallet) => cardStatus(wallet,
+      this.transactions().filter((it) => it.to_wallet_id === wallet.id && it.occurred_at >= since).map((it) => dayFromMillis(it.occurred_at)), today))
+      .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity));
+  }
+
+  /** Dompet yang terakhir dipakai membayar kartu [cardId], atau kartu mana pun. */
+  usualPayerId(cardId = null) {
+    const cards = new Set(this.wallets().filter(isCard).map((it) => it.id));
+    const payments = this.transactions().filter((it) => cards.has(it.to_wallet_id) && !cards.has(it.wallet_id));
+    return (payments.find((it) => it.to_wallet_id === cardId) ?? payments[0])?.wallet_id ?? null;
+  }
+
+  /** Bunga, denda, dan biaya kartu di [period], terbesar lebih dulu. */
+  cardFees(period) {
+    const cards = new Set(this.wallets().filter(isCard).map((it) => it.id));
+    if (!cards.size) return [];
+    return this.between(period.start, period.until)
+      .filter((it) => it.type === 'EXPENSE' && cards.has(it.wallet_id) && !it.installment_id && isCardFee(it.note)).sort((a, b) => b.amount - a.amount);
   }
 
   categories(type) {
@@ -339,14 +363,15 @@ export class Ledger {
     });
   }
 
-  saveWallet({ id, name, kind, initialBalance, isSavings }) {
+  saveWallet({ id, name, kind, initialBalance, isSavings, dueDay }) {
     if (!name.trim()) throw new Error('Nama dompet kosong');
     return this.store.write(({ put }) => {
       const existing = id ? this.store.tables.wallets.get(id) : null;
       const at = this.now();
       put('wallets', {
         id: newId(), household_id: this.session.householdId, owner_id: this.session.memberId, created_at: at, deleted_at: null,
-        ...existing, name: name.trim(), kind, initial_balance: initialBalance, is_savings: isSavings ?? existing?.is_savings ?? false, updated_at: this.#stamp(existing), pending: true,
+        ...existing, name: name.trim(), kind, initial_balance: initialBalance, is_savings: isSavings ?? existing?.is_savings ?? false,
+        due_day: dueDay ?? existing?.due_day ?? 0, updated_at: this.#stamp(existing), pending: true,
       });
     });
   }

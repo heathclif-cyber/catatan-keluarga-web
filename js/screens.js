@@ -1,3 +1,4 @@
+import { isCard } from './card.js';
 import { donut, engraving, water } from './art.js';
 import { clock, dayFromMillis, dayLabel, dayMonth, fromIso, fullLabel, monthLabel, monthName, monthOf, monthShort, parts, PayPeriod, toIso, today, dayInMonth } from './dates.js';
 import {
@@ -39,7 +40,11 @@ function transactionRow(app, it) {
 const walletCard = (wallet, index, hidden, onclick) =>
   h(`button.wallet.w${index % 5}`, { onclick }, engraving(),
     h('span.wallet-name', {}, icon(walletIcon(wallet.kind), 20), h('span', {}, wallet.name)),
-    h('b', {}, hidden ? HIDDEN : rupiah(wallet.balance)));
+    isCard(wallet) ? h('b', {}, h('small', {}, wallet.balance > 0 ? 'Lebih bayar' : 'Tagihan'), hidden ? HIDDEN : rupiah(Math.abs(wallet.balance)))
+      : h('b', {}, hidden ? HIDDEN : rupiah(wallet.balance)));
+
+/** Uang yang benar-benar ada; tagihan kartu kredit disebut terpisah. */
+const totalMoney = (rows) => rows.reduce((sum, it) => (isCard(it) ? sum : sum + it.balance), 0);
 
 const walletOptions = (ledger) => ledger.wallets().map((it) => ({ id: it.id, name: it.name, icon: walletIcon(it.kind) }));
 const categoryOptions = (ledger, type) => ledger.categories(type).map((it) => ({ id: it.id, name: it.name, icon: categoryIcon(it.name) }));
@@ -57,10 +62,11 @@ function amountInput(value, oninput) {
 }
 
 /** Login di Safari tidak terbawa ke aplikasi di layar utama, jadi memasangnya perlu lebih dulu. */
-const installPanel = (app, onclose) => app.canInstall && panel({ title: 'Pasang di layar utama', action: onclose && 'Tutup', onaction: onclose },
+const installPanel = (app, onclose) => (app.install ? panel({ title: 'Pasang di HP ini', action: onclose && 'Tutup', onaction: onclose },
+  h('.pad.gap', {}, h('p.muted', {}, 'Muncul di layar utama seperti aplikasi biasa, tanpa APK. Catatannya tetap sama.'), h('button.main', { onclick: () => app.act(app.install) }, 'Pasang'))) : app.canInstall && panel({ title: 'Pasang di layar utama', action: onclose && 'Tutup', onaction: onclose },
   h('.pad', {}, h('ol', {}, h('li', {}, 'Tekan tombol Bagikan di Safari (kotak dengan panah ke atas).'),
     h('li', {}, 'Pilih Tambah ke Layar Utama, lalu Tambah.'), h('li', {}, 'Buka dari ikonnya, baru masuk dengan Google di sana.')),
-  h('p.muted', {}, 'Catatan di Safari dan di aplikasi yang terpasang terpisah, jadi pakai salah satu saja.')));
+  h('p.muted', {}, 'Catatan di Safari dan di aplikasi yang terpasang terpisah, jadi pakai salah satu saja.'))));
 
 // Beranda
 
@@ -90,8 +96,9 @@ export function home(app) {
         : panel({}, empty('Mulai dari satu catatan', 'Tekan tombol + lalu tulis apa saja yang baru dibeli, misalnya kopi 25rb.'))),
       ledger.preferences.installHint && installPanel(app, () => app.act(() => ledger.setPreference({ installHint: false }))),
       !ledger.preferences.setupDone && walletSetup(app, wallets),
-      h('div', {}, h('.outside', {}, panelHeader('Dompet', mask(wallets.reduce((sum, it) => sum + it.balance, 0)), () => app.tab('dompet'))),
+      h('div', {}, h('.outside', {}, panelHeader('Dompet', mask(totalMoney(wallets)), () => app.tab('dompet'))),
         h('.wallets', {}, wallets.map((it, index) => walletCard(it, index, hidden, () => app.tab('dompet'))))),
+      cardPanel(app, ledger.cards(now).filter((it) => it.needsPayment), now, mask),
       billPanel(app, now, hidden),
       installmentPanel(app, month, mask),
       recent.length && panel({ title: `Irama ${month.period.name}` }, ribbon(app, month, day, (it) => { day = it; render(); })),
@@ -209,12 +216,14 @@ export function reports(app) {
     const move = (by) => () => { offset += by; expanded = null; render(); };
     const summaryLine = (label, amount) => h('p.summary', {}, h('span', {}, label), h('span', {}, rupiah(amount)));
     const left = state.incomeTotal - state.expenseTotal;
+    const fees = app.ledger.cardFees(period);
     const max = Math.max(...state.history.map((it) => it.total));
     root.replaceChildren(...[
       h('.month', {}, h('h1', {}, period.label), h('button.round', { onclick: move(-1), 'aria-label': 'Periode sebelumnya' }, icon('prev', 24)),
         h('button.round', { onclick: move(1), disabled: !state.hasNext, 'aria-label': 'Periode berikutnya' }, icon('next', 24))),
       !state.hasNext && healthPanel(app, today()),
       !state.hasNext && pricesPanel(app),
+      fees.length > 0 && feePanel(app, fees),
       max > 0 && panel({ title: `Pengeluaran 6 ${period.unit}` }, h('.history', {}, state.history.map((it, index) =>
         h(`.column${index === 5 ? '.now' : ''}`, { role: 'img', 'aria-label': `${it.period.label}, keluar ${rupiah(it.total)}` },
           h('b', {}, short(it.total)), h('span', { css: { height: `${8 + (84 * it.total) / max}px` } }), h('small', {}, it.period.shortName))))),
@@ -255,7 +264,19 @@ function change({ previous, total }) {
   return `, ${total > previous ? 'naik' : 'turun'} ${rupiah(Math.abs(total - previous))}`;
 }
 
+/** Uang yang keluar tanpa menjadi barang apa pun. */
+const feePanel = (app, fees) => panel({ title: 'Bunga dan biaya kartu' }, h('.pad', {}, h('p.fee-total', {}, rupiah(fees.reduce((sum, it) => sum + it.amount, 0))),
+  h('p.muted', {}, 'Hilang tanpa membeli apa pun. Berkurang bila tagihan kartu dibayar penuh sebelum jatuh tempo.')),
+fees.slice(0, 10).map((row) => h('button.detail.fee', { onclick: () => app.open('catat', row.id) },
+  h('span', {}, h('span', {}, row.note), h('small', {}, `${dayLabel(dayFromMillis(row.occurred_at))}, ${app.ledger.walletName(row.wallet_id)}`)), h('span', {}, rupiah(row.amount)))));
+
 // Dompet
+
+/** Tagihan kartu dan jatuh temponya. */
+const cardPanel = (app, cards, now, mask) => cards.length > 0 && panel({ title: 'Kartu kredit' }, cards.map((it) => h('.row', {}, tile('card'),
+  h('span.row-text', {}, h('b', {}, it.wallet.name), h(`small${it.debt && it.due !== null && it.due < now ? '.late' : ''}`, {}, !it.debt ? 'Tidak ada tagihan' : it.due === null ? 'Jatuh tempo belum diisi' : dueText(it, now)),
+    it.debt > 0 && h('small', {}, `Tagihan ${mask(it.debt)}`)),
+  it.debt > 0 && h('button.chip.pay', { 'aria-label': `Bayar ${it.wallet.name}`, onclick: () => app.open('catat', { card: it.wallet.id }) }, 'Bayar'))));
 
 export function wallets(app) {
   const { ledger } = app;
@@ -263,9 +284,14 @@ export function wallets(app) {
   const render = () => {
     const rows = ledger.wallets();
     const hidden = ledger.preferences.hideBalance;
-    root.replaceChildren(h('.total', {}, h('p.muted', {}, 'Uang di semua dompet'), bigAmount(hidden ? HIDDEN : rupiah(rows.reduce((sum, it) => sum + it.balance, 0)))),
+    const mask = (amount) => (hidden ? HIDDEN : rupiah(amount));
+    const now = today();
+    const cards = ledger.cards(now);
+    root.replaceChildren(...[h('.total', {}, h('p.muted', {}, 'Uang di semua dompet'), bigAmount(mask(totalMoney(rows))),
+        cards.some((it) => it.debt) && h('p.muted', {}, `Tagihan kartu kredit ${mask(cards.reduce((sum, it) => sum + it.debt, 0))}`)),
       h('.stack', {}, rows.map((it, index) => walletCard(it, index, hidden, () => app.open('ubah-dompet', it.id)))),
-      h('button.tonal', { onclick: () => app.open('ubah-dompet') }, 'Tambah dompet'));
+      cardPanel(app, cards, now, mask),
+      h('button.tonal', { onclick: () => app.open('ubah-dompet') }, 'Tambah dompet')].filter(Boolean));
   };
   render();
   return { root, update: render };
@@ -274,27 +300,40 @@ export function wallets(app) {
 export function walletForm(app, id) {
   const { ledger } = app;
   const existing = id ? ledger.wallets().find((it) => it.id === id) : null;
-  const form = { name: existing?.name ?? '', kind: existing?.kind ?? 'BANK', balance: existing?.initial_balance > 0 ? String(existing.initial_balance) : '', savings: existing?.is_savings ?? false };
+  const form = { name: existing?.name ?? '', kind: existing?.kind ?? 'BANK', 
+    balance: existing && (isCard(existing) ? -1 : 1) * existing.initial_balance > 0 ? String(Math.abs(existing.initial_balance)) : '', savings: existing?.is_savings ?? false, dueDay: existing?.due_day ?? 0 };
   // Nama harus unik karena dipakai untuk mengenali dompet di catat cepat.
   const isTaken = () => ledger.wallets().some((it) => it.id !== id && it.name.toLowerCase() === form.name.trim().toLowerCase());
   const name = h('input', { type: 'text', maxlength: 30, value: form.name, autocomplete: 'off', oninput: () => { form.name = name.value; render(); } });
   const warning = h('small.error');
   const kinds = h('.chips');
+  const balanceLabel = h('span');
+  const due = h('.card-due');
   const box = h('input', { type: 'checkbox', checked: form.savings, onchange: () => { form.savings = box.checked; } });
   const savings = h('label.switch', {}, h('span', {}, h('b', {}, 'Dompet tabungan'), h('small', {}, 'Dihitung sebagai dana darurat di Laporan.')), box);
   const save = h('button.main', { onclick: () => app.act(async () => {
-    await ledger.saveWallet({ id: existing?.id, name: form.name, kind: form.kind, initialBalance: Number(form.balance) || 0, isSavings: form.savings });
+    const card = isCard(form);
+    // Tagihan kartu disimpan sebagai saldo minus.
+    await ledger.saveWallet({ id: existing?.id, name: form.name, kind: form.kind, initialBalance: (Number(form.balance) || 0) * (card && form.balance ? -1 : 1),
+      isSavings: !card && form.savings, dueDay: card ? form.dueDay : 0 });
     app.back();
   }) }, 'Simpan');
   const render = () => {
     warning.textContent = isTaken() ? 'Nama ini sudah dipakai' : '';
     save.disabled = !form.name.trim() || isTaken();
-    kinds.replaceChildren(...[['CASH', 'Tunai'], ['BANK', 'Bank'], ['EWALLET', 'E-wallet']].map(([kind, label]) =>
+    kinds.replaceChildren(...[['CASH', 'Tunai'], ['BANK', 'Bank'], ['EWALLET', 'E-wallet'], ['CREDIT', 'Kartu kredit']].map(([kind, label]) =>
       h(`button.chip${form.kind === kind ? '.on' : ''}`, { 'aria-pressed': String(form.kind === kind), onclick: () => { form.kind = kind; render(); } }, label)));
+    const card = isCard(form);
+    balanceLabel.textContent = card ? 'Tagihan yang belum dibayar saat ini' : 'Saldo awal';
+    if (card && existing) balanceLabel.textContent = 'Tagihan awal, sebelum transaksi yang tercatat';
+    savings.hidden = card;
+    due.replaceChildren(...(card ? [h('.pickers', {}, picker('Jatuh tempo', [{ id: '0', name: 'Tidak diingatkan', icon: 'calendar' },
+      ...Array.from({ length: 31 }, (_, index) => ({ id: String(index + 1), name: `Tanggal ${index + 1}`, icon: 'calendar' }))], String(form.dueDay), (it) => { form.dueDay = Number(it); render(); })),
+    h('p.muted.small', {}, 'Boleh kosong. Kalau diisi, diingatkan di Beranda mulai 10 hari sebelumnya.')] : []));
   };
   render();
   return { root: h('.page.form', {}, formHeader(existing ? 'Ubah dompet' : 'Dompet baru', app.back), field('Nama, misalnya BCA', name), warning, kinds,
-    field('Saldo awal', amountInput(form.balance, (digits) => { form.balance = digits; })), savings, save,
+    h('label.field', {}, balanceLabel, amountInput(form.balance, (digits) => { form.balance = digits; })), due, savings, save,
     existing && h('button.link.danger', { onclick: () => app.act(async () => {
       if (await ledger.deleteWallet(id)) app.back();
       else toast('Dompet ini masih punya transaksi, cicilan, atau tagihan, jadi belum bisa dihapus.');
@@ -418,7 +457,8 @@ export function editor(app, id) {
     }) }, icon('delete', 24)) : h('span.round')), amount, h('.pad', {}, note), shortcuts, camera,
   h('.entry-body', {}, h('.entry-scroll', {}, notice, pickers, basket, grid), keypad, save));
   render();
-  if (entry.bill) tell(entry.digits ? 'Nominalnya masih perkiraan. Sesuaikan, lalu simpan.' : 'Isi nominal tagihannya, lalu simpan.');
+  if (bill?.card) tell('Isi sesuai yang dibayar. Dicatat sebagai transfer, jadi tidak dihitung sebagai pengeluaran lagi.');
+  else if (entry.bill) tell(entry.digits ? 'Nominalnya masih perkiraan. Sesuaikan, lalu simpan.' : 'Isi nominal tagihannya, lalu simpan.');
   return { root };
 }
 
@@ -454,10 +494,18 @@ export function reviewScreen(app, { items, balanced }) {
     return h('.review-row', {}, box, h('.review-text', {},
       h('.review-top', {}, h('b', {}, it.item.place || 'Tanpa nama'), h(`span.amount${it.income ? '.in' : ''}`, {}, `${it.income ? '+' : ''}${rupiah(it.item.amount)}`)),
       h('small', {}, `${dayLabel(it.day)} · ${isTransfer ? `Transfer ${ledger.walletName(it.walletId)} ke ${ledger.walletName(it.toWalletId)}` : ledger.walletName(it.walletId)}${it.basket ? ` · ${it.basket.items.length} barang` : ''}`),
+      it.paysCard && it.status !== 'SAME' && h('label.payer', {}, it.income ? 'Dibayar dari' : 'Membayar kartu', payerPick(it)),
       recorded && h('small.recorded', {}, recorded), warnings && h('small.warn', {}, warnings),
       it.status !== 'SAME' && it.debt && h('label.debt-pick', {}, h('input', { type: 'checkbox', checked: it.asDebt, onchange: () => { it.asDebt = !it.asDebt; if (category) category.hidden = it.asDebt; } }),
         `Cicilan ke-${it.debt.number} dari ${it.debt.total}`),
       it.status !== 'SAME' && category));
+  }
+
+  function payerPick(it) {
+    const chosen = it.income ? it.walletId : it.toWalletId;
+    const select = h('select.category-pick', { onchange: () => { review.setPayer(it, select.value); render(); } },
+      ledger.wallets().filter((one) => isCard(one) !== it.income).map((one) => h('option', { value: one.id, selected: one.id === chosen }, one.name)));
+    return select;
   }
 
   function count() {
@@ -923,6 +971,7 @@ export function familyScreen(app, _, startMessage) {
     const { members, session } = ledger;
     const isOwner = members.some((it) => it.id === account?.id && it.is_owner);
     return [
+      app.install && installPanel(app),
       panel({ title: session.householdName }, members.map((it) => h('.row', {}, tile('people'),
         h('span.row-text', {}, h('b', {}, it.id === account?.id ? `${it.name} (Anda)` : it.name), it.email && h('small', {}, it.email), it.is_owner && h('small', {}, 'Pemilik')),
         isOwner && it.id !== account.id && h('button.link', { disabled: busy, onclick: () => confirmSheet(`Keluarkan ${it.name}?`,

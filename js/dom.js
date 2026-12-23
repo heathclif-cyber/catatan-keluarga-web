@@ -44,7 +44,7 @@ const CATEGORY_ICONS = {
   Usaha: 'cat_business', 'Pemasukan lain': 'cat_income',
 };
 export const categoryIcon = (name) => CATEGORY_ICONS[name] ?? 'cat_other';
-export const walletIcon = (kind) => ({ CASH: 'cash', EWALLET: 'phone' })[kind] ?? 'bank';
+export const walletIcon = (kind) => ({ CASH: 'cash', EWALLET: 'phone', CREDIT: 'card' })[kind] ?? 'bank';
 
 /** Nominal besar yang mengecil sendiri supaya selalu muat satu baris. */
 export function bigAmount(text) {

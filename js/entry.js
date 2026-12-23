@@ -1,5 +1,6 @@
 // Isian layar catat, sama dengan EditorViewModel.kt.
 import { billStatus } from './bill.js';
+import { debtOf, isCard } from './card.js';
 import { moveToDay, today } from './dates.js';
 import { parse } from './parser.js';
 import { rupiah } from './money.js';
@@ -10,7 +11,7 @@ const NOTHING = { type: 'EXPENSE', amount: null, walletId: null, toWalletId: nul
 export class Entry {
   #last = null;
 
-  /** [bill] {id, month} bila ini pembayaran tagihan. */
+  /** [bill] {id, month} bila ini pembayaran tagihan, atau {card} bila ini pembayaran kartu kredit. */
   constructor(ledger, id = null, bill = null) {
     this.ledger = ledger;
     const row = id && ledger.transaction(id);
@@ -26,6 +27,15 @@ export class Entry {
       id: null, type: 'EXPENSE', digits: '', walletId: ledger.usualWalletId(), toWalletId: null,
       categoryId: null, note: '', occurredAt: ledger.now(), basket: null,
     });
+    const card = bill?.card && ledger.wallets().find((it) => it.id === bill.card);
+    if (card) {
+      const sources = ledger.wallets().filter((it) => !isCard(it));
+      Object.assign(this, {
+        type: 'TRANSFER', digits: debtOf(card) ? String(debtOf(card)) : '', toWalletId: card.id,
+        walletId: (sources.find((it) => it.id === ledger.usualPayerId(card.id)) ?? sources.find((it) => it.kind === 'BANK') ?? sources[0])?.id ?? null,
+      });
+      return;
+    }
     const item = bill && ledger.bills().find((it) => it.id === bill.id);
     if (!item) return;
     const { estimate } = billStatus(item, ledger.billPayments(today()), today());
