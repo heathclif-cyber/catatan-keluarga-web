@@ -7,6 +7,8 @@ import { NO_INCOME } from './ledger.js';
 import { TABLES } from './store.js';
 
 const BATCH = 500;
+/** Naik bila ada jenis data baru, supaya yang dulu terlewat oleh versi lama diambil ulang dari server. */
+const FORMAT = 1;
 
 const STATUS_MESSAGES = {
   already_member: 'Akun ini sudah punya keluarga. Tekan Sinkronkan untuk memuatnya.',
@@ -18,6 +20,8 @@ const STATUS_MESSAGES = {
 export class Family {
   #queue = Promise.resolve();
   #listeners = new Set();
+  /** Server yang belum diperbarui belum bisa menerima tagihan; barisnya menunggu di HP. */
+  #takesBills = false;
   status = { running: false, lastSuccess: null, problem: null };
 
   constructor(store, ledger, client, now = Date.now) {
@@ -163,17 +167,28 @@ export class Family {
     return true;
   }
 
-  #fetch(household, since) { return this.client.call('sync_pull', { p_household: household, p_since: since }); }
+  async #fetch(household, since) {
+    const page = await this.client.call('sync_pull', { p_household: household, p_since: since });
+    if (page) this.#takesBills = page.bills !== undefined;
+    return page;
+  }
 
   /** false bila bukan anggota lagi. */
   async #pull({ householdId, rev }) {
     for (let since = rev; ;) {
       const page = await this.#fetch(householdId, since);
       if (!page) return false;
+      const isComplete = (this.ledger.session.format ?? 0) >= FORMAT;
+      if (this.#takesBills && !isComplete && since === rev && rev > 0) {
+        rev = 0;
+        since = 0;
+        continue;
+      }
       await this.store.write((write) => {
         this.#receive(write, page);
         const { session, members } = this.ledger;
         const next = { ...session, rev: page.rev, householdName: page.household.name, ...newerIncome(session, page.household) };
+        if (this.#takesBills && !page.more) next.format = FORMAT;
         const changed = JSON.stringify(next) !== JSON.stringify(session)
           || JSON.stringify(members) !== JSON.stringify(page.household.members);
         if (changed) write.setMeta({ session: next, members: page.household.members });
@@ -186,7 +201,7 @@ export class Family {
 
   #receive({ put }, page) {
     for (const table of TABLES) {
-      for (const row of page[table]) {
+      for (const row of page[table] ?? []) {
         const own = this.store.tables[table].get(row.id);
         if (own?.pending && own.updated_at > row.updated_at) continue;
         const received = { ...row, household_id: page.household.id, pending: false };
@@ -194,6 +209,13 @@ export class Family {
           received.kind = own?.kind ?? null;
           // Server baru saja diperbarui dan belum pernah menerima jenis utangnya, jadi dikirim ulang.
           if (received.kind && page.household.income_updated_at !== undefined) {
+            received.updated_at++;
+            received.pending = true;
+          }
+        }
+        if (table === 'wallets' && typeof received.is_savings !== 'boolean') {
+          received.is_savings = own?.is_savings ?? false;
+          if (received.is_savings && this.#takesBills) {
             received.updated_at++;
             received.pending = true;
           }
@@ -217,7 +239,7 @@ export class Family {
   #usedWallets(matches) {
     const used = new Set();
     for (const row of this.store.tables.transactions.values()) if (matches(row)) used.add(row.wallet_id).add(row.to_wallet_id);
-    for (const row of this.store.tables.installments.values()) if (matches(row)) used.add(row.wallet_id);
+    for (const table of ['installments', 'bills']) for (const row of this.store.tables[table].values()) if (matches(row)) used.add(row.wallet_id);
     return used;
   }
 
@@ -226,6 +248,7 @@ export class Family {
     for (;;) {
       const batch = Object.fromEntries(TABLES.map((table) => {
         const rows = [];
+        if (table === 'bills' && !this.#takesBills) return [table, rows];
         for (const row of this.store.tables[table].values()) {
           if (row.pending && row.household_id === householdId && rows.push(row) === BATCH) break;
         }
@@ -294,7 +317,7 @@ export class Family {
       replaced.set(own.id, same);
       remove('categories', own.id);
     }
-    for (const table of ['transactions', 'installments']) {
+    for (const table of ['transactions', 'installments', 'bills']) {
       for (const row of rowsOf(table, old)) {
         if (replaced.has(row.category_id)) put(table, { ...row, category_id: replaced.get(row.category_id) });
       }
@@ -321,7 +344,7 @@ export class Family {
 
   #move({ put }, target, member) {
     const { householdId, memberId } = this.ledger.session;
-    const owner = { wallets: 'owner_id', installments: 'created_by', transactions: 'created_by' };
+    const owner = { wallets: 'owner_id', installments: 'created_by', bills: 'created_by', transactions: 'created_by' };
     for (const table of TABLES) {
       for (const row of this.store.tables[table].values()) {
         if (row.household_id !== householdId) continue;

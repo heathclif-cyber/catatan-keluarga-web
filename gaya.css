@@ -71,7 +71,7 @@ main { position: fixed; inset: 0; max-width: 560px; margin: auto; overflow: hidd
 .bar { height: 9px; border-radius: 5px; background: var(--track); overflow: hidden; }
 .bar span { display: block; height: 100%; border-radius: 5px; }
 .row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 9px 18px; }
-.row-text { flex: 1; min-width: 0; }
+.row-text { flex: 1; min-width: 0; text-align: left; }
 .row-text > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-text b { font-weight: 500; }
 .row-text small { color: var(--soft); }
@@ -200,6 +200,19 @@ nav { position: fixed; left: 0; right: 0; bottom: 0; max-width: 560px; margin: a
 .step span:last-child { text-align: right; white-space: nowrap; }
 .step > span > * { display: block; }
 .step small { color: var(--soft); }
+
+/* Tagihan dan kesehatan */
+.late { color: var(--error) !important; }
+.pay { margin: 0; background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 700; }
+.check { display: grid; gap: 4px; width: 100%; padding: 10px 18px; text-align: left; }
+.check-top { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.check-top b:first-child { flex: 1; }
+.check > small { color: var(--soft); font-size: 13px; line-height: 1.45; }
+.switch { display: flex; align-items: center; gap: 12px; padding: 4px 8px; }
+.switch span { flex: 1; }
+.switch span > * { display: block; }
+.switch small { color: var(--soft); }
+.switch input { width: 24px; height: 24px; accent-color: var(--primary); }
 
 /* Catat */
 .in-entry main { bottom: auto; height: var(--tall); overflow: hidden; }

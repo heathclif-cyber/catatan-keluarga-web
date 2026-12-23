@@ -9,7 +9,7 @@ import * as screens from './screens.js';
 
 const TABS = { beranda: ['Beranda', 'home', screens.home], transaksi: ['Transaksi', 'list', screens.transactions], laporan: ['Laporan', 'chart', screens.reports], dompet: ['Dompet', 'wallet', screens.wallets] };
 const PAGES = {
-  catat: screens.editor, 'ubah-dompet': screens.walletForm, cicilan: screens.installments, 'ubah-cicilan': screens.installmentForm, penghasilan: screens.incomeForm,
+  catat: screens.editor, 'ubah-dompet': screens.walletForm, cicilan: screens.installments, 'ubah-cicilan': screens.installmentForm, tagihan: screens.bills, 'ubah-tagihan': screens.billForm, penghasilan: screens.incomeForm,
   periode: screens.periodScreen, keluarga: screens.familyScreen,
 };
 
@@ -120,7 +120,7 @@ async function start() {
     await Promise.race([sync(), new Promise((resolve) => { setTimeout(resolve, 5000); })]);
     if (stopped) return;
     const recorded = await act(() => ledger.recordDueInstallments());
-    if (recorded > 0) toast(`${recorded} cicilan dicatat otomatis`);
+    if (recorded > 0) toast(`${recorded} cicilan atau tagihan dicatat otomatis`);
     if (day !== today()) {
       day = today();
       screen.update?.();

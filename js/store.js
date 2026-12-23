@@ -3,17 +3,22 @@
 //   household_id  keluarga pemilik baris
 //   pending       belum terkirim ke server
 
-export const TABLES = ['wallets', 'categories', 'installments', 'transactions'];
+export const TABLES = ['wallets', 'categories', 'installments', 'bills', 'transactions'];
 
 /** Penyimpanan di browser. Tes memakai [memoryDisk]. */
 export async function openDisk(name = 'catatan-keluarga') {
   const open = () => new Promise((resolve, reject) => {
-    const request = indexedDB.open(name, 1);
+    const request = indexedDB.open(name, 2);
     request.onupgradeneeded = () => {
-      TABLES.forEach((table) => request.result.createObjectStore(table, { keyPath: 'id' }));
-      request.result.createObjectStore('meta');
+      const { result } = request;
+      for (const table of TABLES) if (!result.objectStoreNames.contains(table)) result.createObjectStore(table, { keyPath: 'id' });
+      if (!result.objectStoreNames.contains('meta')) result.createObjectStore('meta');
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      // Tab lain dengan versi baru tidak boleh menunggu tab ini.
+      request.result.onversionchange = () => request.result.close();
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
   });
   let database = await open();

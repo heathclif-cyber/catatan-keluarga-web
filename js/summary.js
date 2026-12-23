@@ -1,4 +1,5 @@
 // Angka dan kalimat di Beranda dan Laporan, sama dengan HomeViewModel.kt, HomeScreen.kt, dan ReportScreen.kt.
+import { billsPendingIn } from './bill.js';
 import { PayPeriod, dayMonth } from './dates.js';
 import { pendingIn } from './ledger.js';
 import { rupiah } from './money.js';
@@ -13,13 +14,17 @@ export function monthPace(ledger, today) {
   const income = sum(totals, 'INCOME');
   const expense = sum(totals, 'EXPENSE');
   const reached = period.numberOf(today);
+  const debts = ledger.installments().reduce((total, it) => total + pendingIn(it, period, today), 0);
+  const bills = billsPendingIn(ledger.bills(), ledger.billPayments(today), period, today);
   return {
     today, period, spending, income, expense, left: income - expense,
     /** Bagian pemasukan yang belum terpakai; tinggi permukaan air. */
     leftShare: income > 0 ? Math.min(1, Math.max(0, (income - expense) / income)) : expense > 0 ? 0 : 1,
     previousToDate: previous.size ? [...previous].reduce((total, [day, amount]) => (day <= reached ? total + amount : total), 0) : null,
     topCategories: totals.filter((it) => it.type === 'EXPENSE').slice(0, 3),
-    reserved: ledger.installments().reduce((total, it) => total + pendingIn(it, period, today), 0),
+    /** Cicilan dan tagihan periode ini yang belum dibayar; belum mengurangi saldo, tetapi perlu disisihkan. */
+    reserved: debts + bills,
+    reservedFor: debts && bills ? 'cicilan dan tagihan' : bills ? 'tagihan' : 'cicilan',
     /** Hari ini ikut dihitung. */
     daysLeft: period.days - reached + 1,
   };
@@ -31,17 +36,17 @@ export function headline({ income, left, period }) {
   return period.isCalendarMonth ? 'Sisa bulan ini' : 'Sisa sampai gajian';
 }
 
-export function advice({ income, left, period, daysLeft, reserved }, hidden) {
+export function advice({ income, left, period, daysLeft, reserved, reservedFor }, hidden) {
   const calendar = period.isCalendarMonth;
   if (income === 0) return 'Catat pemasukan supaya sisa uangnya terlihat.';
   if (left <= 0) return 'Pengeluaran sudah melewati pemasukan yang tercatat.';
   if (hidden) return `${daysLeft} hari lagi sampai ${calendar ? 'akhir bulan' : 'gajian'}`;
   if (daysLeft === 1 && reserved === 0) return calendar ? 'Hari terakhir bulan ini' : 'Besok gajian';
-  if (left <= reserved) return `Semuanya perlu disisihkan untuk cicilan ${rupiah(reserved)} ${period.unit} ini.`;
+  if (left <= reserved) return `Semuanya perlu disisihkan untuk ${reservedFor} ${rupiah(reserved)} ${period.unit} ini.`;
   // Dibulatkan ke bawah ke ribuan: angka perkiraan tidak perlu serinci rupiah.
   const daily = Math.floor((left - reserved) / daysLeft / 1000) * 1000;
   return `Sekitar ${rupiah(daily)} per hari sampai tanggal ${calendar ? period.days : dayMonth(period.lastDay)}`
-    + (reserved > 0 ? `, setelah menyisihkan cicilan ${rupiah(reserved)}` : '');
+    + (reserved > 0 ? `, setelah menyisihkan ${reservedFor} ${rupiah(reserved)}` : '');
 }
 
 /** Kalimat pembanding yang netral: menyebut selisih, tidak menghakimi. */

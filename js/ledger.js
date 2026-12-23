@@ -1,4 +1,5 @@
 // Aturan pencatatan, sama dengan LedgerRepository.kt dan Installments.kt di Android.
+import { billPayment, paymentId } from './bill.js';
 import { dayFromMillis, dayInMonth, monthOf, startMillis } from './dates.js';
 import { nameId, newId } from './ids.js';
 import { MAX_AMOUNT } from './money.js';
@@ -143,6 +144,33 @@ export class Ledger {
       this.#active('installments').sort((a, b) => a.day_of_month - b.day_of_month || a.created_at - b.created_at));
   }
 
+  bills() {
+    return this.#once('bills', () => this.#active('bills').sort((a, b) => a.day_of_month - b.day_of_month || a.created_at - b.created_at));
+  }
+
+  /** Pengeluaran yang mungkin pembayaran tagihan, sejak tiga bulan lalu; terbaru lebih dulu. */
+  billPayments(today = dayFromMillis(this.now())) {
+    return this.#once(`pembayaran ${today}`, () => {
+      const since = startMillis(dayInMonth(monthOf(today) - 3, 1));
+      const bills = new Set(this.bills().map((it) => it.id));
+      const categories = new Set(this.bills().map((it) => it.category_id));
+      return this.transactions().filter((it) => it.type === 'EXPENSE' && it.occurred_at >= since
+        && (it.installment_id ? bills.has(it.installment_id) : categories.has(it.category_id)));
+    });
+  }
+
+  /** Pemasukan dan pengeluaran [count] periode terakhir yang sudah selesai sebelum [current]. */
+  periodTotals(current, count) {
+    return Array.from({ length: count }, (_, index) => current.plus(-1 - index)).map(({ start, until }) => {
+      const total = { income: 0, expense: 0 };
+      for (const it of this.between(start, until)) {
+        if (it.type === 'INCOME') total.income += it.amount;
+        else if (it.type === 'EXPENSE') total.expense += it.amount;
+      }
+      return total;
+    });
+  }
+
   transaction(id) {
     const row = this.store.tables.transactions.get(id);
     return row && row.deleted_at === null ? row : null;
@@ -228,9 +256,12 @@ export class Ledger {
     if (!(Number.isInteger(draft.amount) && draft.amount >= 1 && draft.amount <= MAX_AMOUNT)) throw new Error('Nominal tidak valid');
     if (isTransfer && (!draft.toWalletId || draft.toWalletId === draft.walletId)) throw new Error('Transfer butuh dua dompet berbeda');
     return this.store.write(({ put }) => {
-      const existing = draft.id ? this.transaction(draft.id) : null;
+      // Pembayaran tagihan punya nomor tetap per bulan, jadi dua orang yang membayar bersamaan tidak tercatat dobel.
+      const { bill } = draft;
+      const id = bill ? paymentId(bill, bill.month) : draft.id;
+      const existing = bill ? this.store.tables.transactions.get(id) : id ? this.transaction(id) : null;
       const row = {
-        id: existing?.id ?? newId(),
+        id: existing?.id ?? (bill ? id : newId()),
         household_id: this.session.householdId,
         created_by: existing?.created_by ?? this.session.memberId,
         type: draft.type,
@@ -243,7 +274,7 @@ export class Ledger {
         created_at: existing?.created_at ?? this.now(),
         updated_at: this.#stamp(existing),
         deleted_at: null,
-        installment_id: existing?.installment_id ?? null,
+        installment_id: bill?.id ?? existing?.installment_id ?? null,
         pending: true,
       };
       put('transactions', row);
@@ -258,22 +289,22 @@ export class Ledger {
     });
   }
 
-  saveWallet({ id, name, kind, initialBalance }) {
+  saveWallet({ id, name, kind, initialBalance, isSavings }) {
     if (!name.trim()) throw new Error('Nama dompet kosong');
     return this.store.write(({ put }) => {
       const existing = id ? this.store.tables.wallets.get(id) : null;
       const at = this.now();
       put('wallets', {
         id: newId(), household_id: this.session.householdId, owner_id: this.session.memberId, created_at: at, deleted_at: null,
-        ...existing, name: name.trim(), kind, initial_balance: initialBalance, updated_at: this.#stamp(existing), pending: true,
+        ...existing, name: name.trim(), kind, initial_balance: initialBalance, is_savings: isSavings ?? existing?.is_savings ?? false, updated_at: this.#stamp(existing), pending: true,
       });
     });
   }
 
-  /** false bila dompet masih punya transaksi atau cicilan. */
+  /** false bila dompet masih punya transaksi, cicilan, atau tagihan. */
   async deleteWallet(id) {
     const used = [...this.store.tables.transactions.values()].some((it) => it.deleted_at === null && (it.wallet_id === id || it.to_wallet_id === id))
-      || [...this.store.tables.installments.values()].some((it) => it.deleted_at === null && it.wallet_id === id);
+      || ['installments', 'bills'].some((table) => [...this.store.tables[table].values()].some((it) => it.deleted_at === null && it.wallet_id === id));
     if (!used) await this.setDeleted('wallets', id, true);
     return !used;
   }
@@ -328,19 +359,59 @@ export class Ledger {
   }
 
   /**
-   * Mencatat semua cicilan yang sudah jatuh tempo, termasuk bulan-bulan saat aplikasi tidak dibuka.
+   * [draft] {id, name, amount, isFixed, walletId, dayOfMonth, firstMonth}. Bila [from] terisi, tagihan ini menggantikan
+   * cicilan itu, dan yang sudah tercatat dari sana ikut pindah ke kategori Tagihan.
+   */
+  async saveBill(draft, from = null) {
+    if (!draft.name.trim() || !(draft.amount >= (draft.isFixed ? 1 : 0) && draft.amount <= MAX_AMOUNT)) throw new Error('Tagihan tidak valid');
+    await this.store.write(({ put }) => {
+      const existing = draft.id ? this.store.tables.bills.get(draft.id) : null;
+      const category = existing?.category_id ?? this.categories('EXPENSE').find((it) => it.name === 'Tagihan')?.id ?? null;
+      put('bills', {
+        id: existing?.id ?? newId(),
+        household_id: this.session.householdId,
+        created_by: existing?.created_by ?? this.session.memberId,
+        name: draft.name.trim(),
+        amount: draft.amount,
+        is_fixed: draft.isFixed,
+        wallet_id: draft.walletId,
+        category_id: category,
+        day_of_month: draft.dayOfMonth,
+        first_month: draft.firstMonth,
+        created_at: existing?.created_at ?? this.now(),
+        updated_at: this.#stamp(existing),
+        deleted_at: null,
+        pending: true,
+      });
+      const old = from && this.store.tables.installments.get(from);
+      if (!old) return;
+      put('installments', { ...old, deleted_at: this.now(), updated_at: this.#stamp(old), pending: true });
+      for (const it of this.store.tables.transactions.values()) {
+        if (it.installment_id === from && it.category_id === old.category_id) {
+          put('transactions', { ...it, category_id: category, updated_at: this.#stamp(it), pending: true });
+        }
+      }
+    });
+    await this.recordDueInstallments();
+  }
+
+  /**
+   * Mencatat semua cicilan dan tagihan tetap yang sudah jatuh tempo, termasuk bulan-bulan saat aplikasi tidak dibuka.
    * Aman dipanggil berulang kali. Hasilnya jumlah transaksi baru.
    */
   recordDueInstallments() {
     return this.store.write(({ put }) => {
       const today = dayFromMillis(this.now());
       let recorded = 0;
-      for (const item of this.installments()) {
+      const payments = this.billPayments(today);
+      const fixed = this.bills().filter((it) => it.is_fixed).map((it) => ({ ...it, last_month: Infinity }));
+      for (const item of [...this.installments(), ...fixed]) {
         for (let month = item.first_month; month <= Math.min(item.last_month, monthOf(today)); month++) {
           const due = dueIn(item, month);
           const id = nameId(`${item.id}:${month}`);
           // Yang sudah ada dilewati, termasuk yang sudah dihapus pengguna.
           if (due > today || this.store.tables.transactions.has(id)) continue;
+          if (item.last_month === Infinity && billPayment(item, month, payments)) continue;
           put('transactions', {
             id, household_id: item.household_id, created_by: item.created_by, type: 'EXPENSE', amount: item.amount,
             wallet_id: item.wallet_id, to_wallet_id: null, category_id: item.category_id, note: item.name,

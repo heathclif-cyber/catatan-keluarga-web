@@ -1,4 +1,5 @@
 // Isian layar catat, sama dengan EditorViewModel.kt.
+import { billStatus } from './bill.js';
 import { moveToDay, today } from './dates.js';
 import { parse } from './parser.js';
 import { rupiah } from './money.js';
@@ -9,7 +10,8 @@ const NOTHING = { type: 'EXPENSE', amount: null, walletId: null, toWalletId: nul
 export class Entry {
   #last = null;
 
-  constructor(ledger, id = null) {
+  /** [bill] {id, month} bila ini pembayaran tagihan. */
+  constructor(ledger, id = null, bill = null) {
     this.ledger = ledger;
     const row = id && ledger.transaction(id);
     if (row) {
@@ -24,6 +26,13 @@ export class Entry {
     Object.assign(this, {
       id: null, type: 'EXPENSE', digits: '', walletId: wallets.includes(last) ? last : wallets[0] ?? null, toWalletId: null,
       categoryId: null, note: '', occurredAt: ledger.now(),
+    });
+    const item = bill && ledger.bills().find((it) => it.id === bill.id);
+    if (!item) return;
+    const { estimate } = billStatus(item, ledger.billPayments(today()), today());
+    Object.assign(this, {
+      bill, digits: estimate ? String(estimate) : '', note: item.name, categoryId: item.category_id,
+      walletId: wallets.includes(item.wallet_id) ? item.wallet_id : this.walletId,
     });
   }
 
@@ -57,7 +66,7 @@ export class Entry {
    */
   setNote(text) {
     this.note = text.slice(0, 200);
-    if (this.id) return;
+    if (this.id || this.bill) return;
     const now = this.#read(this.note);
     const before = this.#last ?? NOTHING;
     this.#last = now;
@@ -118,7 +127,7 @@ export class Entry {
     const read = this.id ? null : this.#last;
     const note = read && (read.amount === null || String(read.amount) === this.digits) ? read.note : this.note;
     return this.ledger.save({
-      id: this.id, type: this.type, amount: Number(this.digits), walletId: this.walletId, toWalletId: this.toWalletId,
+      bill: this.bill, id: this.id, type: this.type, amount: Number(this.digits), walletId: this.walletId, toWalletId: this.toWalletId,
       categoryId: this.categoryId, note, occurredAt: this.occurredAt,
     });
   }
