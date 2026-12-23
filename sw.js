@@ -1,6 +1,6 @@
 // Menyimpan berkas aplikasi supaya bisa dibuka tanpa internet. Data keuangan tidak lewat sini.
-const VERSION = 'catatan-43513c2f2536';
-const FILES = ["gaya.css","ikon-180.png","ikon-192.png","ikon-512.png","./","js/art.js","js/client.js","js/config.js","js/dates.js","js/debt.js","js/dom.js","js/entry.js","js/family.js","js/icons.js","js/ids.js","js/ledger.js","js/main.js","js/money.js","js/parser.js","js/screens.js","js/store.js","js/summary.js","manifest.webmanifest","manrope.woff2"];
+const VERSION = 'catatan-7380c5c10f4c';
+const FILES = ["gaya.css","ikon-180.png","ikon-192.png","ikon-512.png","./","js/art.js","js/client.js","js/config.js","js/dates.js","js/debt.js","js/dom.js","js/entry.js","js/family.js","js/icons.js","js/ids.js","js/ledger.js","js/main.js","js/money.js","js/parser.js","js/receipt.js","js/screens.js","js/store.js","js/summary.js","manifest.webmanifest","manrope.woff2"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(VERSION)

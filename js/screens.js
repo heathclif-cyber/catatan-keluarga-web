@@ -8,6 +8,7 @@ import { FamilyError } from './client.js';
 import { DEBT_KINDS, LEVELS, SAFE_CONSUMER, debtSummary, estimateIncome, level, percent } from './debt.js';
 import { months, nextDue, remaining } from './ledger.js';
 import { rupiah, short, group } from './money.js';
+import { shrinkPhoto } from './receipt.js';
 import { advice, comparison, headline, monthPace, report, syncText } from './summary.js';
 
 const HIDDEN = 'Rp ••••••';
@@ -299,6 +300,42 @@ export function editor(app, id) {
   const types = h('.types', { role: 'tablist' });
   const amount = h('.entry-amount');
   const shortcuts = h('.chips.scroll');
+  const notice = h('.notice', { role: 'status' });
+  const tell = (text, action, onaction) => notice.replaceChildren(...(text ? [h('p', {}, text), action && h('button.link', { onclick: onaction }, action)].filter(Boolean) : []));
+  const camera = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Foto struk', onchange: () => {
+    const [file] = camera.files;
+    camera.value = '';
+    if (file) scan(file);
+  } });
+  let reading = false;
+
+  async function scan(file) {
+    reading = true;
+    tell('Membaca struk…');
+    render();
+    try {
+      const receipt = await app.family.readReceipt(await shrinkPhoto(file));
+      use(receipt, false);
+    } catch (error) {
+      if (!(error instanceof FamilyError || error instanceof DOMException)) console.error(error);
+      tell(error instanceof FamilyError ? error.message : 'Fotonya tidak bisa dibuka. Coba foto lain.');
+    }
+    reading = false;
+    render();
+  }
+
+  function use(receipt, force) {
+    const { same, similar } = entry.fill(receipt, force);
+    const about = (it) => `${it.note || ledger.categoryName(it.category_id) || 'Tanpa kategori'}, ${rupiah(it.amount)}, ${dayLabel(dayFromMillis(it.occurred_at))}`;
+    if (same && !force) return tell(`Sudah tercatat: ${about(same)}. Struk ini dilewati.`, 'Tetap catat', () => { use(receipt, true); render(); });
+    note.value = entry.note;
+    tell([
+      similar && `Mirip dengan ${about(similar)}. Pastikan bukan transaksi yang sama.`,
+      !receipt.clear && 'Nominalnya kurang jelas di foto. Periksa dulu.',
+      !receipt.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
+    ].filter(Boolean).join(' ') || 'Struk terbaca. Periksa sebentar, lalu simpan.');
+  }
+
   const pickers = h('.pickers');
   const grid = h('.grid');
   const save = h('button.main', { onclick: () => app.once(async () => {
@@ -321,7 +358,8 @@ export function editor(app, id) {
       h('button', { role: 'tab', 'aria-selected': String(entry.type === type), onclick: change(() => entry.setType(type)) }, label)));
     amount.replaceChildren(bigAmount(rupiah(Number(entry.digits))));
     amount.classList.toggle('blank', !entry.digits);
-    shortcuts.replaceChildren(...(entry.id || entry.note || entry.digits ? [] : entry.shortcuts())
+    const blank = !entry.id && !entry.note && !entry.digits && !reading;
+    shortcuts.replaceChildren(...(blank ? [h('button.chip.photo', { onclick: () => camera.click() }, icon('camera', 18), 'Foto struk')] : []), ...(blank ? entry.shortcuts() : [])
       .map((text) => h('button.chip', { onclick: change(() => { note.value = text; entry.setNote(text); }) }, text)));
     const options = walletOptions(ledger);
     const day = dayFromMillis(entry.occurredAt);
@@ -339,8 +377,8 @@ export function editor(app, id) {
         'aria-pressed': String(it.id === entry.categoryId), onclick: change(() => { entry.categoryId = entry.categoryId === it.id ? null : it.id; }),
       }, tile(it.icon), h('small', {}, it.name)))));
     // Tombol yang belum aktif menyebutkan apa yang kurang.
-    save.disabled = Boolean(entry.problem);
-    save.textContent = entry.problem ?? 'Simpan';
+    save.disabled = reading || Boolean(entry.problem);
+    save.textContent = reading ? 'Membaca struk…' : entry.problem ?? 'Simpan';
   }
 
   const keypad = h('.keypad', {}, ['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', 'hapus'].map((key) =>
@@ -350,8 +388,8 @@ export function editor(app, id) {
       await ledger.setDeleted('transactions', entry.id, true);
       app.back();
       toast('Transaksi dihapus', () => app.act(() => ledger.setDeleted('transactions', entry.id, false)));
-    }) }, icon('delete', 24)) : h('span.round')), amount, h('.pad', {}, note), shortcuts,
-  h('.entry-body', {}, h('.entry-scroll', {}, pickers, grid), keypad, save));
+    }) }, icon('delete', 24)) : h('span.round')), amount, h('.pad', {}, note), shortcuts, camera,
+  h('.entry-body', {}, h('.entry-scroll', {}, notice, pickers, grid), keypad, save));
   render();
   return { root };
 }

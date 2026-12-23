@@ -1,6 +1,7 @@
 // Grup keluarga dan sinkronisasinya, sama dengan FamilyRepository.kt.
 // Untuk baris yang sama, updated_at terbesar yang menang, di server maupun di HP.
 import { FamilyError, OfflineError, ServerError, SignedOutError } from './client.js';
+import { toIso, today } from './dates.js';
 import { newId } from './ids.js';
 import { NO_INCOME } from './ledger.js';
 import { TABLES } from './store.js';
@@ -33,6 +34,17 @@ export class Family {
   }
 
   get account() { return this.client.account; }
+
+  /** [image] JPEG dalam base64. Hasilnya {amount, clear, date, place, category, wallet}. */
+  async readReceipt(image) {
+    if (!this.account || !this.ledger.session.shared) throw new FamilyError('Foto struk memakai server keluarga. Masuk dulu lewat ikon Keluarga di Beranda.');
+    const receipt = await reporting(() => this.client.invoke('baca-struk', {
+      image, today: toIso(today()), wallets: this.ledger.wallets().map((it) => it.name),
+      categories: this.ledger.categories('EXPENSE').map((it) => it.name),
+    }));
+    if (receipt?.status !== 'ok') throw new FamilyError(RECEIPT_PROBLEMS[receipt?.status] ?? RECEIPT_PROBLEMS.unreadable);
+    return receipt;
+  }
 
   pendingCount() {
     const household = this.ledger.session.householdId;
@@ -352,6 +364,13 @@ function incomeOnEntry(session, household) {
   // Angka yang sudah dipakai keluarga tidak diganti oleh angka pribadi anggota yang baru masuk.
   return newerIncome(session.shared || household.income_updated_at ? NO_INCOME : session, household);
 }
+
+const RECEIPT_PROBLEMS = {
+  unreadable: 'Struknya tidak terbaca. Foto lebih dekat dan terang, lalu coba lagi.',
+  limit: 'Jatah membaca struk bulan ini sudah habis.',
+  busy: 'AI sedang sibuk. Coba lagi sebentar lagi.',
+  not_ready: 'Foto struk belum siap di server. Periksa API key dan saldo AI-nya.',
+};
 
 /** Mengubah kegagalan teknis menjadi kalimat untuk pengguna. */
 async function reporting(block) {

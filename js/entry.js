@@ -2,6 +2,7 @@
 import { moveToDay, today } from './dates.js';
 import { parse } from './parser.js';
 import { rupiah } from './money.js';
+import { compareReceipt } from './receipt.js';
 
 const NOTHING = { type: 'EXPENSE', amount: null, walletId: null, toWalletId: null, categoryId: null, note: '', daysAgo: 0 };
 
@@ -74,6 +75,25 @@ export class Entry {
     }
     if (changed('categoryId') && now.type === this.type) this.categoryId = now.categoryId;
     if (changed('daysAgo')) this.occurredAt = moveToDay(this.ledger.now(), today() - now.daysAgo);
+  }
+
+  /** Mengisi dari struk. Hasilnya {same, similar}; kalau sama dengan yang sudah tercatat, isiannya dibiarkan kecuali [force]. */
+  fill(receipt, force = false) {
+    const found = compareReceipt(receipt, this.ledger);
+    if (found.same && !force) return found;
+    const note = receipt.place;
+    // Kategori yang pernah dipilih untuk toko yang sama mengalahkan tebakan AI.
+    const habit = this.ledger.habits().find((it) => it.type === 'EXPENSE' && note && it.note.toLowerCase() === note.toLowerCase());
+    const categories = this.ledger.categories('EXPENSE');
+    this.#last = null;
+    this.setType('EXPENSE');
+    this.setDay(found.day);
+    Object.assign(this, {
+      digits: String(receipt.amount), note,
+      walletId: this.ledger.wallets().find((it) => it.name === receipt.wallet)?.id ?? this.walletId,
+      categoryId: (categories.find((it) => it.id === habit?.categoryId) ?? categories.find((it) => it.name === receipt.category))?.id ?? null,
+    });
+    return found;
   }
 
   setType(type) {

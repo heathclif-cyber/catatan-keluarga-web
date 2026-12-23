@@ -70,12 +70,17 @@ export class Client {
     if (access) await this.#post('/auth/v1/logout?scope=local', {}, access).catch(() => {});
   }
 
-  async call(name, args = {}) {
+  call(name, args = {}) { return this.#ask(`/rest/v1/rpc/${name}`, args); }
+
+  /** Edge Function; AI bisa butuh waktu lebih lama daripada panggilan biasa. */
+  invoke(name, args) { return this.#ask(`/functions/v1/${name}`, args, 90_000); }
+
+  async #ask(path, args, patience) {
     let token = await this.#token(null);
-    let answer = await this.#post(`/rest/v1/rpc/${name}`, args, token);
+    let answer = await this.#post(path, args, token, patience);
     if (answer.status === 401) {
       token = await this.#token(token);
-      answer = await this.#post(`/rest/v1/rpc/${name}`, args, token);
+      answer = await this.#post(path, args, token, patience);
     }
     if (answer.status < 200 || answer.status > 299) throw answer.failure();
     return answer.body.trim() ? answer.json() : null;
@@ -116,9 +121,9 @@ export class Client {
     return { account, access: json.access_token, refresh: json.refresh_token, expiresAt: this.now() + json.expires_in * 1000 };
   }
 
-  async #post(path, body, token) {
+  async #post(path, body, token, patience = 30_000) {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 30_000);
+    const timer = setTimeout(() => abort.abort(), patience);
     try {
       const headers = { 'Content-Type': 'application/json', apikey: this.#config.key };
       if (token) headers.Authorization = `Bearer ${token}`;
