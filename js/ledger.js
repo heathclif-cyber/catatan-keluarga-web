@@ -181,6 +181,15 @@ export class Ledger {
   /** Yang mencatat; hanya disebut bila anggota keluarganya lebih dari satu. */
   memberName(id) { return this.members.length > 1 ? this.members.find((it) => it.id === id)?.name ?? null : null; }
 
+  startOf(day) { return startMillis(day); }
+
+  /** Dompet yang terakhir dipakai, atau yang pertama. */
+  usualWalletId() {
+    const wallets = this.wallets().map((it) => it.id);
+    const last = this.lastUsedWalletId();
+    return wallets.includes(last) ? last : wallets[0] ?? null;
+  }
+
   between(from, until) {
     const start = startMillis(from);
     const end = startMillis(until);
@@ -251,11 +260,16 @@ export class Ledger {
   /** updated_at baris yang sama harus selalu naik, karena yang terbesar yang menang saat sinkronisasi. */
   #stamp(existing) { return Math.max(this.now(), (existing?.updated_at ?? 0) + 1); }
 
-  save(draft) {
-    const isTransfer = draft.type === 'TRANSFER';
-    if (!(Number.isInteger(draft.amount) && draft.amount >= 1 && draft.amount <= MAX_AMOUNT)) throw new Error('Nominal tidak valid');
-    if (isTransfer && (!draft.toWalletId || draft.toWalletId === draft.walletId)) throw new Error('Transfer butuh dua dompet berbeda');
-    return this.store.write(({ put }) => {
+  save(draft) { return this.saveAll([draft]).then(([id]) => id); }
+
+  /** Semuanya tersimpan, atau tidak satu pun. */
+  saveAll(drafts) {
+    for (const draft of drafts) {
+      if (!(Number.isInteger(draft.amount) && draft.amount >= 1 && draft.amount <= MAX_AMOUNT)) throw new Error('Nominal tidak valid');
+      if (draft.type === 'TRANSFER' && (!draft.toWalletId || draft.toWalletId === draft.walletId)) throw new Error('Transfer butuh dua dompet berbeda');
+    }
+    return this.store.write(({ put }) => drafts.map((draft) => {
+      const isTransfer = draft.type === 'TRANSFER';
       // Pembayaran tagihan punya nomor tetap per bulan, jadi dua orang yang membayar bersamaan tidak tercatat dobel.
       const { bill } = draft;
       const id = bill ? paymentId(bill, bill.month) : draft.id;
@@ -279,7 +293,14 @@ export class Ledger {
       };
       put('transactions', row);
       return row.id;
-    });
+    }));
+  }
+
+  deleteAll(ids) {
+    return this.store.write(({ put }) => ids.forEach((id) => {
+      const row = this.store.tables.transactions.get(id);
+      if (row) put('transactions', { ...row, deleted_at: this.now(), updated_at: this.#stamp(row), pending: true });
+    }));
   }
 
   setDeleted(table, id, deleted) {

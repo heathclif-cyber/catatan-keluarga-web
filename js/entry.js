@@ -3,7 +3,7 @@ import { billStatus } from './bill.js';
 import { moveToDay, today } from './dates.js';
 import { parse } from './parser.js';
 import { rupiah } from './money.js';
-import { compareReceipt } from './receipt.js';
+import { resolveItems } from './receipt.js';
 
 const NOTHING = { type: 'EXPENSE', amount: null, walletId: null, toWalletId: null, categoryId: null, note: '', daysAgo: 0 };
 
@@ -22,9 +22,8 @@ export class Entry {
       return;
     }
     const wallets = ledger.wallets().map((it) => it.id);
-    const last = ledger.lastUsedWalletId();
     Object.assign(this, {
-      id: null, type: 'EXPENSE', digits: '', walletId: wallets.includes(last) ? last : wallets[0] ?? null, toWalletId: null,
+      id: null, type: 'EXPENSE', digits: '', walletId: ledger.usualWalletId(), toWalletId: null,
       categoryId: null, note: '', occurredAt: ledger.now(),
     });
     const item = bill && ledger.bills().find((it) => it.id === bill.id);
@@ -86,22 +85,14 @@ export class Entry {
     if (changed('daysAgo')) this.occurredAt = moveToDay(this.ledger.now(), today() - now.daysAgo);
   }
 
-  /** Mengisi dari struk. Hasilnya {same, similar}; kalau sama dengan yang sudah tercatat, isiannya dibiarkan kecuali [force]. */
-  fill(receipt, force = false) {
-    const found = compareReceipt(receipt, this.ledger);
-    if (found.same && !force) return found;
-    const note = receipt.place;
-    // Kategori yang pernah dipilih untuk toko yang sama mengalahkan tebakan AI.
-    const habit = this.ledger.habits().find((it) => it.type === 'EXPENSE' && note && it.note.toLowerCase() === note.toLowerCase());
-    const categories = this.ledger.categories('EXPENSE');
+  /** Mengisi dari satu hasil baca. Kalau sama dengan yang sudah tercatat, isiannya dibiarkan kecuali [force]. */
+  fill(item, force = false) {
+    const [found] = resolveItems([item], this.ledger, { fallback: this.walletId });
+    if (found.status === 'SAME' && !force) return found;
     this.#last = null;
-    this.setType('EXPENSE');
     this.setDay(found.day);
-    Object.assign(this, {
-      digits: String(receipt.amount), note,
-      walletId: this.ledger.wallets().find((it) => it.name === receipt.wallet)?.id ?? this.walletId,
-      categoryId: (categories.find((it) => it.id === habit?.categoryId) ?? categories.find((it) => it.name === receipt.category))?.id ?? null,
-    });
+    const { type, walletId, toWalletId, categoryId } = found;
+    Object.assign(this, { type, walletId, toWalletId, categoryId, digits: String(item.amount), note: item.place });
     return found;
   }
 

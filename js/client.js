@@ -73,7 +73,7 @@ export class Client {
   call(name, args = {}) { return this.#ask(`/rest/v1/rpc/${name}`, args); }
 
   /** Edge Function; AI bisa butuh waktu lebih lama daripada panggilan biasa. */
-  invoke(name, args) { return this.#ask(`/functions/v1/${name}`, args, 90_000); }
+  invoke(name, args) { return this.#ask(`/functions/v1/${name}`, args, 145_000); }
 
   async #ask(path, args, patience) {
     let token = await this.#token(null);

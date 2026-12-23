@@ -9,7 +9,7 @@ import * as screens from './screens.js';
 
 const TABS = { beranda: ['Beranda', 'home', screens.home], transaksi: ['Transaksi', 'list', screens.transactions], laporan: ['Laporan', 'chart', screens.reports], dompet: ['Dompet', 'wallet', screens.wallets] };
 const PAGES = {
-  catat: screens.editor, 'ubah-dompet': screens.walletForm, cicilan: screens.installments, 'ubah-cicilan': screens.installmentForm, tagihan: screens.bills, 'ubah-tagihan': screens.billForm, penghasilan: screens.incomeForm,
+  catat: screens.editor, periksa: screens.reviewScreen, 'ubah-dompet': screens.walletForm, cicilan: screens.installments, 'ubah-cicilan': screens.installmentForm, tagihan: screens.bills, 'ubah-tagihan': screens.billForm, penghasilan: screens.incomeForm,
   periode: screens.periodScreen, keluarga: screens.familyScreen,
 };
 
@@ -62,6 +62,12 @@ async function start() {
       hideToast();
       const next = { tab: place.tab, page, id };
       history.pushState(next, '');
+      show(next);
+    },
+    /** Mengganti halaman ini, jadi tombol kembali tidak membukanya lagi. */
+    swap(page, id) {
+      const next = { tab: place.tab, page, id };
+      history.replaceState(next, '');
       show(next);
     },
     tab(tab) {

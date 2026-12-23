@@ -10,7 +10,7 @@ import { DEBT_KINDS, LEVELS, SAFE_CONSUMER, debtSummary, estimateIncome, level, 
 import { health, tenths } from './health.js';
 import { months, nextDue, remaining } from './ledger.js';
 import { rupiah, short, group } from './money.js';
-import { shrinkPhoto } from './receipt.js';
+import { Review, prepareFiles } from './receipt.js';
 import { advice, comparison, headline, monthPace, report, syncText } from './summary.js';
 
 const HIDDEN = 'Rp ••••••';
@@ -310,20 +310,23 @@ export function editor(app, id) {
   const shortcuts = h('.chips.scroll');
   const notice = h('.notice', { role: 'status' });
   const tell = (text, action, onaction) => notice.replaceChildren(...(text ? [h('p', {}, text), action && h('button.link', { onclick: onaction }, action)].filter(Boolean) : []));
-  const camera = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Foto struk', onchange: () => {
-    const [file] = camera.files;
+  const camera = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true, 'aria-label': 'Foto atau PDF', onchange: () => {
+    const files = [...camera.files];
     camera.value = '';
-    if (file) scan(file);
+    if (files.length) scan(files);
   } });
   let reading = false;
 
-  async function scan(file) {
+  async function scan(files) {
     reading = true;
-    tell('Membaca struk…');
+    tell('Membaca… Mutasi yang panjang bisa sampai dua menit.');
     render();
     try {
-      const receipt = await app.family.readReceipt(await shrinkPhoto(file));
-      use(receipt, false);
+      const { items, balanced } = await app.family.readReceipt(await prepareFiles(files));
+      // Layarnya bisa sudah ditinggalkan selama menunggu.
+      if (!root.isConnected) return;
+      if (items.length > 1) return app.swap('periksa', { items, balanced });
+      use(items[0], false);
     } catch (error) {
       if (!(error instanceof FamilyError || error instanceof DOMException)) console.error(error);
       tell(error instanceof FamilyError ? error.message : 'Fotonya tidak bisa dibuka. Coba foto lain.');
@@ -332,16 +335,15 @@ export function editor(app, id) {
     render();
   }
 
-  function use(receipt, force) {
-    const { same, similar } = entry.fill(receipt, force);
-    const about = (it) => `${it.note || ledger.categoryName(it.category_id) || 'Tanpa kategori'}, ${rupiah(it.amount)}, ${dayLabel(dayFromMillis(it.occurred_at))}`;
-    if (same && !force) return tell(`Sudah tercatat: ${about(same)}. Struk ini dilewati.`, 'Tetap catat', () => { use(receipt, true); render(); });
+  function use(item, force) {
+    const { status, match } = entry.fill(item, force);
+    if (status === 'SAME' && !force) return tell(`Sudah tercatat: ${aboutRecorded(ledger, match)}. Yang ini dilewati.`, 'Tetap catat', () => { use(item, true); render(); });
     note.value = entry.note;
     tell([
-      similar && `Mirip dengan ${about(similar)}. Pastikan bukan transaksi yang sama.`,
-      !receipt.clear && 'Nominalnya kurang jelas di foto. Periksa dulu.',
-      !receipt.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
-    ].filter(Boolean).join(' ') || 'Struk terbaca. Periksa sebentar, lalu simpan.');
+      status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, match)}. Pastikan bukan transaksi yang sama.`,
+      !item.clear && 'Nominalnya kurang jelas di foto. Periksa dulu.',
+      !item.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
+    ].filter(Boolean).join(' ') || 'Sudah terbaca. Periksa sebentar, lalu simpan.');
   }
 
   const pickers = h('.pickers');
@@ -367,7 +369,7 @@ export function editor(app, id) {
     amount.replaceChildren(bigAmount(rupiah(Number(entry.digits))));
     amount.classList.toggle('blank', !entry.digits);
     const blank = !entry.id && !entry.note && !entry.digits && !reading;
-    shortcuts.replaceChildren(...(blank ? [h('button.chip.photo', { onclick: () => camera.click() }, icon('camera', 18), 'Foto struk')] : []), ...(blank ? entry.shortcuts() : [])
+    shortcuts.replaceChildren(...(blank ? [h('button.chip.photo', { onclick: () => camera.click() }, icon('camera', 18), 'Foto atau PDF')] : []), ...(blank ? entry.shortcuts() : [])
       .map((text) => h('button.chip', { onclick: change(() => { note.value = text; entry.setNote(text); }) }, text)));
     const options = walletOptions(ledger);
     const day = dayFromMillis(entry.occurredAt);
@@ -386,7 +388,7 @@ export function editor(app, id) {
       }, tile(it.icon), h('small', {}, it.name)))));
     // Tombol yang belum aktif menyebutkan apa yang kurang.
     save.disabled = reading || Boolean(entry.problem);
-    save.textContent = reading ? 'Membaca struk…' : entry.problem ?? 'Simpan';
+    save.textContent = reading ? 'Membaca…' : entry.problem ?? 'Simpan';
   }
 
   const keypad = h('.keypad', {}, ['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', 'hapus'].map((key) =>
@@ -401,6 +403,60 @@ export function editor(app, id) {
   render();
   if (entry.bill) tell(entry.digits ? 'Nominalnya masih perkiraan. Sesuaikan, lalu simpan.' : 'Isi nominal tagihannya, lalu simpan.');
   return { root };
+}
+
+const aboutRecorded = (ledger, it) => `${it.note || (it.type === 'TRANSFER' ? 'Transfer' : ledger.categoryName(it.category_id)) || 'Tanpa kategori'}, ${rupiah(it.amount)}, ${dayLabel(dayFromMillis(it.occurred_at))}`;
+
+/** Hasil baca yang berisi banyak transaksi: pilih mana yang dicatat. */
+export function reviewScreen(app, { items, balanced }) {
+  const { ledger } = app;
+  const review = new Review(items, ledger);
+  const wallet = h('.review-wallet');
+  const lists = h('.page-part');
+  const save = h('button.main', { onclick: () => app.once(async () => {
+    const ids = await review.save();
+    app.back();
+    toast(`${ids.length} transaksi tersimpan`, () => app.act(() => ledger.deleteAll(ids)));
+  }) });
+
+  function row(it) {
+    const isTransfer = it.type === 'TRANSFER';
+    const box = h('input', { type: 'checkbox', checked: it.checked, 'aria-label': `Catat ${it.item.place || 'transaksi'}, ${rupiah(it.item.amount)}`, onchange: () => { it.checked = box.checked; count(); } });
+    const category = !isTransfer && h('select.category-pick', { 'aria-label': `Kategori ${it.item.place}`, onchange: () => review.setCategory(it, category.value) },
+      h('option', { value: '', selected: !it.categoryId }, 'Tanpa kategori'), ledger.categories(it.type).map((one) => h('option', { value: one.id, selected: one.id === it.categoryId }, one.name)));
+    const warnings = [
+      it.status === 'SAME' && `Sudah ada: ${aboutRecorded(ledger, it.match)}`,
+      it.status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, it.match)}. Centang bila ini transaksi lain.`,
+      it.status !== 'SAME' && !it.item.clear && 'Nominalnya kurang jelas. Centang bila sudah benar.',
+      it.status !== 'SAME' && !it.item.date && 'Tanggalnya tidak terbaca, jadi dipakai hari ini.',
+    ].filter(Boolean).join(' ');
+    return h('.review-row', {}, box, h('.review-text', {},
+      h('.review-top', {}, h('b', {}, it.item.place || 'Tanpa nama'), h(`span.amount${it.income ? '.in' : ''}`, {}, `${it.income ? '+' : ''}${rupiah(it.item.amount)}`)),
+      h('small', {}, `${dayLabel(it.day)} · ${isTransfer ? `Transfer ${ledger.walletName(it.walletId)} ke ${ledger.walletName(it.toWalletId)}` : ledger.walletName(it.walletId)}`),
+      warnings && h('small.warn', {}, warnings), it.status !== 'SAME' && category));
+  }
+
+  function count() {
+    const { length } = review.chosen;
+    save.disabled = !length;
+    save.textContent = length ? `Catat ${length} transaksi` : 'Centang yang mau dicatat';
+  }
+
+  function render() {
+    const { asking, fresh, skipped } = review.sections;
+    wallet.replaceChildren(picker('Dompet untuk semua', walletOptions(ledger), review.walletId, (id) => { review.setWallet(id); render(); }));
+    lists.replaceChildren(...[
+      asking.length && panel({ title: `Perlu dicek (${asking.length})` }, asking.map(row)),
+      fresh.length && panel({ title: `Baru (${fresh.length})` }, fresh.map(row)),
+      skipped.length && panel({ title: `Sudah tercatat, dilewati (${skipped.length})` }, skipped.map(row)),
+    ].filter(Boolean));
+    count();
+  }
+  render();
+  return { root: h('.page.form.review', {}, formHeader('Pilih yang dicatat', app.back),
+    balanced === false && h('.notice', { role: 'status' }, h('p', {}, 'Jumlahnya tidak cocok dengan saldo akhir di mutasi. Mungkin ada baris yang terlewat atau salah baca, jadi periksa dulu.')),
+    balanced === true && h('p.muted.small', {}, 'Cocok dengan saldo awal dan saldo akhir di mutasi.'),
+    wallet, lists, h('.review-save', {}, save)) };
 }
 
 // Tagihan rutin

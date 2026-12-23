@@ -39,15 +39,27 @@ export class Family {
 
   get account() { return this.client.account; }
 
-  /** [image] JPEG dalam base64. Hasilnya {amount, clear, date, place, category, wallet}. */
-  async readReceipt(image) {
+  /** [files] {images} atau {pdf} dari prepareFiles. Hasilnya {items, balanced}; lihat resolveItems. */
+  async readReceipt({ images, pdf }) {
     if (!this.account || !this.ledger.session.shared) throw new FamilyError('Foto struk memakai server keluarga. Masuk dulu lewat ikon Keluarga di Beranda.');
-    const receipt = await reporting(() => this.client.invoke('baca-struk', {
-      image, today: toIso(today()), wallets: this.ledger.wallets().map((it) => it.name),
-      categories: this.ledger.categories('EXPENSE').map((it) => it.name),
-    }));
-    if (receipt?.status !== 'ok') throw new FamilyError(RECEIPT_PROBLEMS[receipt?.status] ?? RECEIPT_PROBLEMS.unreadable);
-    return receipt;
+    const answer = await reporting(async () => {
+      try {
+        return await this.client.invoke('baca-struk', {
+          // Satu gambar dikirim dengan nama lama, supaya tetap terbaca oleh server yang belum diperbarui.
+          ...(pdf ? { pdf } : images.length === 1 ? { image: images[0] } : { images }), many: true,
+          today: toIso(today()), wallets: this.ledger.wallets().map((it) => it.name),
+          categories: this.ledger.categories('EXPENSE').map((it) => it.name), income_categories: this.ledger.categories('INCOME').map((it) => it.name),
+        });
+      } catch (error) {
+        if (error instanceof ServerError && error.message === 'Foto tidak valid') throw new FamilyError('Server belum bisa membaca ini. Perbarui dulu fungsi baca-struk di Supabase.');
+        throw error;
+      }
+    });
+    if (answer?.status !== 'ok') {
+      if (answer?.reason) throw new FamilyError(`Tidak ada transaksi yang terbaca. ${answer.reason}`);
+      throw new FamilyError(RECEIPT_PROBLEMS[answer?.status] ?? RECEIPT_PROBLEMS.unreadable);
+    }
+    return answer.items ? { items: answer.items, balanced: answer.balanced } : { items: [answer], balanced: null };
   }
 
   pendingCount() {
@@ -389,7 +401,9 @@ function incomeOnEntry(session, household) {
 }
 
 const RECEIPT_PROBLEMS = {
-  unreadable: 'Struknya tidak terbaca. Foto lebih dekat dan terang, lalu coba lagi.',
+  unreadable: 'Tidak terbaca. Pastikan total bayarnya kelihatan, lalu coba lagi.',
+  bad_pdf: 'PDF-nya tidak bisa dibuka, biasanya karena dikunci password. Simpan ulang tanpa password, atau kirim tangkapan layarnya.',
+  too_long: 'Isinya terlalu banyak untuk sekali baca. Pilih rentang tanggal yang lebih pendek.',
   limit: 'Jatah membaca struk bulan ini sudah habis.',
   busy: 'AI sedang sibuk. Coba lagi sebentar lagi.',
   not_ready: 'Foto struk belum siap di server. Periksa API key dan saldo AI-nya.',

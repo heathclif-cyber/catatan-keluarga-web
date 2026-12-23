@@ -1,5 +1,5 @@
 // Menyimpan berkas aplikasi supaya bisa dibuka tanpa internet. Data keuangan tidak lewat sini.
-const VERSION = 'catatan-17193df50a36';
+const VERSION = 'catatan-ac048644599a';
 const FILES = ["gaya.css","ikon-180.png","ikon-192.png","ikon-512.png","./","js/art.js","js/bill.js","js/client.js","js/config.js","js/dates.js","js/debt.js","js/dom.js","js/entry.js","js/family.js","js/health.js","js/icons.js","js/ids.js","js/ledger.js","js/main.js","js/money.js","js/parser.js","js/receipt.js","js/screens.js","js/store.js","js/summary.js","manifest.webmanifest","manrope.woff2"];
 
 self.addEventListener('install', (event) => {
