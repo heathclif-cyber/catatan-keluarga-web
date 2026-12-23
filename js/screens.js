@@ -526,9 +526,9 @@ export function familyScreen(app, _, startMessage) {
     const isOwner = members.some((it) => it.id === account?.id && it.is_owner);
     return [
       panel({ title: session.householdName }, members.map((it) => h('.row', {}, tile('people'),
-        h('span.row-text', {}, h('b', {}, it.id === account?.id ? `${it.name} (Anda)` : it.name), it.is_owner && h('small', {}, 'Pemilik')),
+        h('span.row-text', {}, h('b', {}, it.id === account?.id ? `${it.name} (Anda)` : it.name), it.email && h('small', {}, it.email), it.is_owner && h('small', {}, 'Pemilik')),
         isOwner && it.id !== account.id && h('button.link', { disabled: busy, onclick: () => confirmSheet(`Keluarkan ${it.name}?`,
-          'Catatan yang sudah dibuatnya tetap ada di keluarga ini. Salinan yang sudah ada di HP-nya tidak ikut terhapus.', 'Keluarkan',
+          `${it.email ? `Akun ${it.email}. ` : ''}Catatan yang sudah dibuatnya tetap ada di keluarga ini. Salinan yang sudah ada di HP-nya tidak ikut terhapus.`, 'Keluarkan',
           run(async () => { await family.removeMember(it.id); invite = null; })) }, 'Keluarkan')))),
       isOwner && invitePanel(),
       panel({ title: 'Sinkronisasi', action: account && 'Sinkronkan', onaction: () => app.sync() },
