@@ -9,6 +9,7 @@ import { billDue, billStatus, firstBillMonth, looksLikeBill, usuallyVaries } fro
 import { DEBT_KINDS, LEVELS, SAFE_CONSUMER, debtSummary, estimateIncome, level, percent } from './debt.js';
 import { health, tenths } from './health.js';
 import { months, nextDue, remaining } from './ledger.js';
+import { installmentNumber } from './numbered.js';
 import { rupiah, short, group } from './money.js';
 import { Review, prepareFiles, resolveItems } from './receipt.js';
 import { basketPanel, pricesPanel } from './shopping.js';
@@ -330,7 +331,8 @@ export function editor(app, id) {
       const { items, balanced } = await app.family.readReceipt(await prepareFiles(files));
       // Layarnya bisa sudah ditinggalkan selama menunggu.
       if (!root.isConnected) return;
-      if (items.length > 1 || resolveItems(items, ledger, { fallback: entry.walletId })[0].attach) return app.swap('periksa', { items, balanced });
+      const [first] = resolveItems(items, ledger, { fallback: entry.walletId });
+      if (items.length > 1 || first.attach || (first.debt && first.status !== 'SAME')) return app.swap('periksa', { items, balanced });
       use(items[0], false);
     } catch (error) {
       if (!(error instanceof FamilyError || error instanceof DOMException)) console.error(error);
@@ -376,8 +378,9 @@ export function editor(app, id) {
       h('button', { role: 'tab', 'aria-selected': String(entry.type === type), onclick: change(() => entry.setType(type)) }, label)));
     amount.replaceChildren(bigAmount(rupiah(Number(entry.digits))));
     amount.classList.toggle('blank', !entry.digits);
+    const canMove = entry.id && entry.type === 'EXPENSE' && ledger.transaction(entry.id)?.type === 'EXPENSE' && !ledger.transaction(entry.id).installment_id;
     const blank = !entry.id && !entry.note && !entry.digits && !reading;
-    shortcuts.replaceChildren(...(blank ? [h('button.chip.photo', { onclick: () => camera.click() }, icon('camera', 18), 'Foto atau PDF')] : []), ...(blank ? entry.shortcuts() : [])
+    shortcuts.replaceChildren(...(canMove ? [h('button.chip', { onclick: () => app.swap('ubah-cicilan', { from: entry.id }) }, 'Jadikan cicilan')] : []), ...(blank ? [h('button.chip.photo', { onclick: () => camera.click() }, icon('camera', 18), 'Foto atau PDF')] : []), ...(blank ? entry.shortcuts() : [])
       .map((text) => h('button.chip', { onclick: change(() => { note.value = text; entry.setNote(text); }) }, text)));
     const options = walletOptions(ledger);
     const day = dayFromMillis(entry.occurredAt);
@@ -433,7 +436,7 @@ export function reviewScreen(app, { items, balanced }) {
     const added = count - ids.length;
     app.back();
     if (!ids.length) return toast(`Daftar barang ditambahkan ke ${added} catatan`);
-    toast(`${ids.length} transaksi tersimpan${added ? `, ${added} dilengkapi barangnya` : ''}`, () => app.act(() => ledger.deleteAll(ids)));
+    toast(`${ids.length} transaksi tersimpan${added ? `, ${added} dilengkapi barangnya` : ''}`, () => app.act(() => review.undo(ids)));
   }) });
 
   function row(it) {
@@ -441,6 +444,7 @@ export function reviewScreen(app, { items, balanced }) {
     const box = h('input', { type: 'checkbox', checked: it.checked, 'aria-label': `Catat ${it.item.place || 'transaksi'}, ${rupiah(it.item.amount)}`, onchange: () => { it.checked = box.checked; count(); } });
     const category = !isTransfer && h('select.category-pick', { 'aria-label': `Kategori ${it.item.place}`, onchange: () => review.setCategory(it, category.value) },
       h('option', { value: '', selected: !it.categoryId }, 'Tanpa kategori'), ledger.categories(it.type).map((one) => h('option', { value: one.id, selected: one.id === it.categoryId }, one.name)));
+    if (category && it.debt) category.hidden = it.asDebt;
     const recorded = it.status === 'SAME' ? `Sudah pernah dicatat: ${aboutRecorded(ledger, it.match)}${it.attach ? '. Hanya daftar barangnya yang ditambahkan.' : ''}`
       : it.status === 'SIMILAR' && `Mirip dengan ${aboutRecorded(ledger, it.match)}. Centang bila ini transaksi lain.`;
     const warnings = [
@@ -450,7 +454,10 @@ export function reviewScreen(app, { items, balanced }) {
     return h('.review-row', {}, box, h('.review-text', {},
       h('.review-top', {}, h('b', {}, it.item.place || 'Tanpa nama'), h(`span.amount${it.income ? '.in' : ''}`, {}, `${it.income ? '+' : ''}${rupiah(it.item.amount)}`)),
       h('small', {}, `${dayLabel(it.day)} · ${isTransfer ? `Transfer ${ledger.walletName(it.walletId)} ke ${ledger.walletName(it.toWalletId)}` : ledger.walletName(it.walletId)}${it.basket ? ` · ${it.basket.items.length} barang` : ''}`),
-      recorded && h('small.recorded', {}, recorded), warnings && h('small.warn', {}, warnings), it.status !== 'SAME' && category));
+      recorded && h('small.recorded', {}, recorded), warnings && h('small.warn', {}, warnings),
+      it.status !== 'SAME' && it.debt && h('label.debt-pick', {}, h('input', { type: 'checkbox', checked: it.asDebt, onchange: () => { it.asDebt = !it.asDebt; if (category) category.hidden = it.asDebt; } }),
+        `Cicilan ke-${it.debt.number} dari ${it.debt.total}`),
+      it.status !== 'SAME' && category));
   }
 
   function count() {
@@ -692,6 +699,18 @@ export function incomeForm(app) {
     save, h('p.muted.small', {}, 'Angka ini dipakai bersama oleh semua anggota keluarga, dan hanya untuk menghitung rasio. Saldo tidak berubah.')) };
 }
 
+/** Pengeluaran yang kelihatannya cicilan, dari nomor seperti 005/024 di catatannya. */
+function movePanel(app, plans) {
+  const { ledger } = app;
+  return panel({ title: 'Ini sepertinya cicilan' }, h('p.muted.pad', {}, 'Masih tercatat sebagai pengeluaran biasa. Setelah dipindahkan, bulan berikutnya dicatat sendiri sampai lunas.'),
+    plans.map((it) => h('.row', {}, tile('cat_bill'), h('span.row-text', {}, h('b', {}, it.name), h('small', {}, `${rupiah(it.amount)}, ke-${it.number} dari ${it.total}`)),
+      h('button.chip.pay', { 'aria-label': `Pindahkan ${it.name}`, onclick: () => app.open('ubah-cicilan', { from: it.from }) }, 'Periksa'))),
+    h('.pad', {}, h('button.main', { onclick: () => app.once(async () => {
+      const moved = await ledger.moveToInstallments(plans);
+      toast(`${plans.length} pengeluaran menjadi cicilan`, () => app.act(() => ledger.undoInstallments(moved)));
+    }) }, plans.length > 1 ? `Pindahkan semua (${plans.length})` : 'Pindahkan')));
+}
+
 export function installments(app) {
   const { ledger } = app;
   const { root: simulation, render: renderSimulation } = simulationPanel(ledger);
@@ -707,6 +726,7 @@ export function installments(app) {
     root.replaceChildren(...[
       formHeader('Cicilan', app.back),
       items.some((it) => remaining(it, now) > 0 && looksLikeBill(it.name)) && misplacedPanel(app, items.filter((it) => remaining(it, now) > 0 && looksLikeBill(it.name))),
+      ledger.installmentPlans().length > 0 && movePanel(app, ledger.installmentPlans()),
       ratioPanel(app, debt),
       !items.length && panel({}, empty('Belum ada cicilan', 'Isi sekali saja. Setiap jatuh tempo, saldo dompet berkurang sendiri sampai bulan terakhir.')),
       ...active.map((it) => {
@@ -715,6 +735,7 @@ export function installments(app) {
           h('.pad', {}, bar(1 - left / months(it), COLORS[1]), h('p.muted.small', {}, `${left} kali lagi (${rupiah(it.amount * left)}), sampai ${monthLabel(it.last_month)}`)));
       }),
       h('button.tonal', { onclick: () => app.open('ubah-cicilan') }, 'Tambah cicilan'),
+      h('p.muted.small', {}, 'Cicilan yang terlanjur dicatat sebagai pengeluaran: buka catatannya di Transaksi, lalu tekan Jadikan cicilan.'),
       debt.steps.length > 0 && stepsPanel(debt),
       debt.income > 0 && simulation,
       finished.length && panel({ title: 'Sudah selesai' }, finished.map((it) => installmentRow(it, `Selesai ${monthLabel(it.last_month)}`, rupiah(it.amount), edit(it)))),
@@ -724,20 +745,33 @@ export function installments(app) {
   return { root, update: render };
 }
 
+/** [id] cicilan yang diubah, atau {from} untuk memindahkan pengeluaran menjadi cicilan. */
 export function installmentForm(app, id) {
   const { ledger } = app;
   const now = today();
   const current = monthOf(now);
-  const existing = id ? ledger.installments().find((it) => it.id === id) : null;
-  const form = {
+  const source = typeof id === 'object' && id ? ledger.transaction(id.from) : null;
+  const existing = id && !source ? ledger.installments().find((it) => it.id === id) : null;
+  const read = source && installmentNumber(source.note);
+  const paid = source && dayFromMillis(source.occurred_at);
+  const form = source ? {
+    name: (read?.name ?? source.note).slice(0, 60), digits: String(source.amount), walletId: source.wallet_id, day: parts(paid).date,
+    first: monthOf(paid), last: monthOf(paid), kind: read ? 'CONSUMER' : null, number: read?.number ?? null, total: read?.total ?? null,
+  } : {
     name: existing?.name ?? '', digits: existing ? String(existing.amount) : '', walletId: existing?.wallet_id ?? ledger.wallets()[0]?.id ?? null,
     day: existing?.day_of_month ?? parts(now).date, first: existing?.first_month ?? current, last: existing?.last_month ?? current + 11, kind: existing?.kind ?? null,
   };
   const set = (key, read = (it) => it) => (value) => { form[key] = read(value); render(); };
+  const plan = () => ({ from: source.id, name: form.name, amount: Number(form.digits), walletId: form.walletId, dayOfMonth: form.day, lastMonth: form.first + form.total - form.number, kind: form.kind });
   const name = h('input', { type: 'text', maxlength: 60, value: form.name, autocomplete: 'off', oninput: () => set('name')(name.value) });
   const pickers = h('.pickers');
   const summary = h('div');
   const save = h('button.main', { onclick: () => app.once(async () => {
+    if (source) {
+      const moved = await ledger.moveToInstallments([plan()]);
+      app.back();
+      return toast('Dipindahkan ke cicilan', () => app.act(() => ledger.undoInstallments(moved)));
+    }
     await ledger.saveInstallment({
       id: existing?.id, name: form.name, amount: Number(form.digits), walletId: form.walletId,
       dayOfMonth: form.day, firstMonth: form.first, lastMonth: form.last, kind: form.kind,
@@ -746,35 +780,56 @@ export function installmentForm(app, id) {
   }) });
   const numbers = (from, to, label) => Array.from({ length: to - from + 1 }, (_, index) => ({ id: String(from + index), name: label(from + index), icon: 'calendar' }));
 
+  function moveLines() {
+    const { lastMonth } = plan();
+    const months = [...ledger.installmentSeries(plan()).keys()];
+    if (!months.length) return ['Catatan ini sudah dihapus.'];
+    const latest = Math.max(...months);
+    // Bulan sesudah catatan terakhir yang jatuh temponya sudah lewat langsung menyusul tercatat.
+    const missed = [];
+    for (let month = latest + 1; month <= Math.min(lastMonth, current); month++) if (dayInMonth(month, form.day) <= now) missed.push(monthName(month));
+    const left = lastMonth - latest - missed.length;
+    return [
+      left > 0 ? `Cicilan ke-${form.number} dari ${form.total}. Masih ${left} kali lagi, dicatat sendiri setiap tanggal ${form.day} sampai ${monthLabel(lastMonth)}.`
+        : `Cicilan ke-${form.number} dari ${form.total}, lunas ${monthLabel(lastMonth)}.`,
+      'Catatan ini pindah ke kategori Cicilan. Saldonya tidak berubah.',
+      months.length > 1 && `${months.length - 1} catatan bulan lain dengan nama dan nominal yang sama ikut dipindahkan.`,
+      missed.length > 0 && `${missed.join(', ')} belum tercatat, jadi ikut dicatat dan mengurangi saldo.`,
+    ];
+  }
+
   function render() {
     const { day, first, last } = form;
     const amount = Number(form.digits);
     const year = Math.floor(last / 12);
     const thisYear = parts(now).year;
     const problem = !form.name.trim() ? 'Isi nama cicilannya dulu' : !amount ? 'Isi nominal per bulannya' : !form.kind ? 'Pilih jenis utangnya' : !form.walletId ? 'Pilih dompet'
-      : last < first ? 'Bulan terakhir mendahului bulan mulai' : null;
+      : source && !form.total ? 'Pilih berapa kali cicilannya' : source && !form.number ? 'Pilih ini cicilan ke berapa' : last < first ? 'Bulan terakhir mendahului bulan mulai' : null;
     pickers.replaceChildren(...[
       picker('Jenis utang', Object.entries(DEBT_KINDS).map(([id, [label, name]]) => ({ id, name: label, icon: name })), form.kind, set('kind'), 'cat_other'),
       picker('Potong dari', walletOptions(ledger), form.walletId, set('walletId')),
       picker('Setiap tanggal', numbers(1, 31, String), String(day), set('day', Number)),
-      !existing && picker('Mulai', numbers(current, current + 11, (it) => `${monthShort(it)} ${Math.floor(it / 12)}`), String(first), set('first', Number)),
+      source && picker('Berapa kali', TOTALS.concat(TOTALS.includes(form.total) || !form.total ? [] : form.total).map((it) => ({ id: String(it), name: `${it} kali`, icon: 'calendar' })), String(form.total ?? ''),
+        (it) => { form.total = Number(it); if (form.number > form.total) form.number = null; render(); }, 'calendar'),
+      source && picker('Ini cicilan ke', numbers(1, form.total ?? 60, String), String(form.number ?? ''), (it) => { form.number = Number(it); render(); }, 'calendar'),
+      !existing && !source && picker('Mulai', numbers(current, current + 11, (it) => `${monthShort(it)} ${Math.floor(it / 12)}`), String(first), set('first', Number)),
       // Bulan dan tahun dipisah supaya cicilan panjang seperti KPR tidak perlu digulir satu per satu.
-      picker('Sampai dengan', numbers(0, 11, monthName), String(last % 12), set('last', (it) => year * 12 + Number(it))),
-      picker('Tahun', numbers(Math.min(thisYear, year), thisYear + 30, String), String(year), set('last', (it) => Number(it) * 12 + (last % 12))),
+      !source && picker('Sampai dengan', numbers(0, 11, monthName), String(last % 12), set('last', (it) => year * 12 + Number(it))),
+      !source && picker('Tahun', numbers(Math.min(thisYear, year), thisYear + 30, String), String(year), set('last', (it) => Number(it) * 12 + (last % 12))),
     ].filter(Boolean));
     // Akibat dari isian, ditulis sebelum disimpan supaya tidak ada potongan yang mengejutkan.
-    const lines = problem ? [] : existing ? [`Perubahan berlaku untuk bulan yang belum tercatat, sampai ${monthLabel(last)}.`] : [
+    const lines = problem ? [] : source ? moveLines() : existing ? [`Perubahan berlaku untuk bulan yang belum tercatat, sampai ${monthLabel(last)}.`] : [
       `${rupiah(amount)} dicatat setiap tanggal ${day}, ${last - first + 1} kali sampai ${monthLabel(last)}. Totalnya ${rupiah(amount * (last - first + 1))}.`,
       first === current && dayInMonth(current, day) <= now
         && `Cicilan ${monthName(current)} langsung mengurangi saldo. Kalau sudah dibayar dan dicatat, ubah Mulai ke bulan depan.`,
     ];
-    if (!problem && day > 28) lines.push('Di bulan yang lebih pendek, dicatat pada hari terakhir.');
+    if (!problem && !source && day > 28) lines.push('Di bulan yang lebih pendek, dicatat pada hari terakhir.');
     summary.replaceChildren(...(lines.length ? [panel({}, h('.pad', {}, lines.filter(Boolean).map((it) => h('p', {}, it))))] : []));
     save.disabled = Boolean(problem);
     save.textContent = problem ?? 'Simpan';
   }
   render();
-  return { root: h('.page.form', {}, formHeader(existing ? 'Ubah cicilan' : 'Cicilan baru', app.back), field('Nama, misalnya Cicilan motor', name),
+  return { root: h('.page.form', {}, formHeader(source ? 'Jadikan cicilan' : existing ? 'Ubah cicilan' : 'Cicilan baru', app.back), field('Nama, misalnya Cicilan motor', name),
     field('Nominal per bulan', amountInput(form.digits, set('digits'))), pickers,
     h('p.muted.small', {}, 'Konsumtif: barang, paylater, kartu kredit. Listrik, WiFi, dan BPJS bukan utang, jadi isi di menu Tagihan rutin.'), summary, save,
     existing && [h('button.link.danger', { onclick: () => app.once(async () => {
@@ -786,6 +841,9 @@ export function installmentForm(app, id) {
       }));
     }) }, 'Hapus cicilan'), h('p.muted.small', {}, 'Bulan yang sudah tercatat tetap ada di daftar transaksi.')]) };
 }
+
+/** Lama cicilan yang umum. */
+const TOTALS = [...Array.from({ length: 59 }, (_, index) => index + 2), ...Array.from({ length: 25 }, (_, index) => 72 + index * 12)];
 
 // Periode gajian
 

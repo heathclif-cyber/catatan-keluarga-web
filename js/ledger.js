@@ -1,7 +1,8 @@
 // Aturan pencatatan, sama dengan LedgerRepository.kt dan Installments.kt di Android.
 import { billPayment, paymentId } from './bill.js';
-import { dayFromMillis, dayInMonth, monthOf, startMillis } from './dates.js';
+import { dayFromMillis, dayInMonth, monthOf, parts, startMillis } from './dates.js';
 import { nameId, newId } from './ids.js';
+import { installmentNumber } from './numbered.js';
 import { analyse, purchasesOf, renamed } from './prices.js';
 import { MAX_AMOUNT } from './money.js';
 
@@ -422,6 +423,100 @@ export class Ledger {
       });
     });
     await this.recordDueInstallments();
+  }
+
+  /**
+   * Pengeluaran yang di catatannya ada nomor cicilan, terbaru lebih dulu, satu rencana untuk setiap cicilan.
+   * [ids] membatasi ke transaksi tertentu.
+   */
+  installmentPlans(ids = null) {
+    const used = new Set();
+    const plans = [];
+    for (const it of this.transactions()) {
+      if (used.has(it.id) || (ids && !ids.includes(it.id)) || it.type !== 'EXPENSE' || it.installment_id) continue;
+      const found = installmentNumber(it.note);
+      if (!found) continue;
+      const day = dayFromMillis(it.occurred_at);
+      const plan = { from: it.id, ...found, name: found.name.slice(0, 60), amount: it.amount, walletId: it.wallet_id, dayOfMonth: parts(day).date, lastMonth: monthOf(day) + found.total - found.number, kind: 'CONSUMER' };
+      for (const row of this.installmentSeries(plan, used).values()) used.add(row.id);
+      plans.push(plan);
+    }
+    return plans;
+  }
+
+  /** Catatan bulan-bulan lain dari cicilan yang sama ikut dipindahkan, satu untuk setiap bulan: Map bulan ke transaksi. */
+  installmentSeries({ from, lastMonth }, used = new Set()) {
+    const source = this.transaction(from);
+    if (!source) return new Map();
+    const nameOf = (it) => (installmentNumber(it.note)?.name ?? it.note).trim().toLowerCase();
+    const month = (it) => monthOf(dayFromMillis(it.occurred_at));
+    const found = new Map([[month(source), source]]);
+    for (const it of this.transactions()) {
+      if (it.type !== 'EXPENSE' || it.installment_id || used.has(it.id) || it.amount !== source.amount || it.wallet_id !== source.wallet_id) continue;
+      if (found.has(month(it)) || month(it) > lastMonth || !nameOf(source) || nameOf(it) !== nameOf(source)) continue;
+      const number = installmentNumber(it.note);
+      if (!number || month(it) + number.total - number.number === lastMonth) found.set(month(it), it);
+    }
+    return found;
+  }
+
+  /**
+   * Memindahkan pengeluaran menjadi cicilan. [plans] dari installmentPlans atau dari formulir. Catatannya diganti dengan
+   * yang bernomor tetap per bulan, jadi saldo tidak berubah dan bulan itu tidak tercatat dua kali.
+   * Hasilnya untuk undoInstallments.
+   */
+  async moveToInstallments(plans) {
+    const done = { installments: [], made: [], removed: [] };
+    await this.store.write(({ put }) => {
+      const category = this.#debtCategory(put);
+      const { transactions } = this.store.tables;
+      const known = [...this.installments()];
+      const isTaken = (id) => done.made.includes(id) || transactions.get(id)?.deleted_at === null;
+      for (const plan of plans) {
+        const source = this.transaction(plan.from);
+        if (!source || source.installment_id || done.removed.includes(source.id)) continue;
+        const rows = this.installmentSeries(plan, new Set(done.removed));
+        const idIn = (item, month) => nameId(`${item.id}:${month}`);
+        const last = Math.max(...rows.keys());
+        // Bulan sebelum yang terakhir dicatat tidak diisi sendiri, supaya saldo tidak berkurang tiba-tiba.
+        let first = last;
+        while (rows.has(first - 1)) first--;
+        let item = known.find((it) => it.amount === plan.amount && it.last_month === plan.lastMonth && it.name.toLowerCase() === plan.name.trim().toLowerCase()
+          && ![...rows.keys()].some((month) => isTaken(idIn(it, month))));
+        if (!item) {
+          item = {
+            id: newId(), household_id: this.session.householdId, created_by: this.session.memberId, name: plan.name.trim(), amount: plan.amount,
+            wallet_id: plan.walletId, category_id: category, day_of_month: plan.dayOfMonth, first_month: first, last_month: Math.max(plan.lastMonth, last),
+            kind: plan.kind ?? null, created_at: this.now(), updated_at: this.now(), deleted_at: null, pending: true,
+          };
+          put('installments', item);
+          known.push(item);
+          done.installments.push(item.id);
+        }
+        for (const [month, row] of rows) {
+          const id = idIn(item, month);
+          put('transactions', { ...row, id, note: item.name, category_id: category, installment_id: item.id, updated_at: this.#stamp(transactions.get(id)), pending: true });
+          put('transactions', { ...row, deleted_at: this.now(), updated_at: this.#stamp(row), pending: true });
+          done.made.push(id);
+          done.removed.push(row.id);
+        }
+      }
+    });
+    await this.recordDueInstallments();
+    return done;
+  }
+
+  /** Mengembalikan semuanya menjadi pengeluaran, termasuk bulan yang ikut tercatat sendiri. */
+  undoInstallments({ installments, made, removed }) {
+    return this.store.write(({ put }) => {
+      const at = this.now();
+      const mark = (table, row, deleted_at) => put(table, { ...row, deleted_at, updated_at: this.#stamp(row), pending: true });
+      for (const id of installments) mark('installments', this.store.tables.installments.get(id), at);
+      for (const it of [...this.store.tables.transactions.values()]) {
+        if (removed.includes(it.id)) mark('transactions', it, null);
+        else if (it.deleted_at === null && (made.includes(it.id) || installments.includes(it.installment_id))) mark('transactions', it, at);
+      }
+    });
   }
 
   /**

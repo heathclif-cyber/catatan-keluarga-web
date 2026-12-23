@@ -1,6 +1,7 @@
 // Foto struk, tangkapan layar, dan PDF mutasi. Sama dengan Scan.kt dan ReceiptPhoto.kt.
 import { FamilyError } from './client.js';
 import { dayFromMillis, fromIso, today } from './dates.js';
+import { installmentNumber } from './numbered.js';
 import { basketOf } from './prices.js';
 
 const LONGEST_SIDE = 2000;
@@ -89,6 +90,8 @@ export function resolveItems(items, ledger, { walletId = null, fallback = null }
       walletId: isTransfer && item.income ? other : own, toWalletId: isTransfer ? (item.income ? own : other) : null,
       categoryId: isTransfer ? null : (categories.find((it) => it.id === habit?.categoryId) ?? categories.find((it) => it.name === item.category))?.id ?? null,
       status: 'NEW', match: null, basket: isTransfer ? null : basketOf(item, purchases),
+      /** Nomor cicilan yang terbaca; [asDebt] pilihan pengguna untuk mencatatnya sebagai cicilan. */
+      debt: type === 'EXPENSE' ? installmentNumber(item.place) : null, asDebt: true,
     };
   });
   if (!rows.length) return rows;
@@ -131,6 +134,7 @@ export class Review {
       const old = before?.[index];
       // Pilihan tangan tetap dipakai selama hasil pencocokannya tidak berubah.
       row.checked = old?.status === row.status ? old.checked : row.attach || (row.status === 'NEW' && row.item.clear && Boolean(row.item.date));
+      if (old) row.asDebt = old.asDebt;
       if (old?.picked && old.type === row.type) Object.assign(row, { categoryId: old.categoryId, picked: true });
     });
   }
@@ -152,13 +156,22 @@ export class Review {
 
   get chosen() { return this.rows.filter((it) => it.checked && it.walletId); }
 
+  async undo(ids) {
+    if (this.moved) await this.ledger.undoInstallments(this.moved);
+    await this.ledger.deleteAll(ids);
+  }
+
   /** Nomor transaksi yang baru; yang hanya ditambahi daftar barang tidak ikut. */
   async save() {
     const noon = 12 * 3_600_000;
     for (const it of this.chosen) if (it.attach) await this.ledger.attachBasket(it.match.id, it.basket);
-    return this.ledger.saveAll(this.chosen.filter((it) => !it.attach).map((it) => ({
+    const rows = this.chosen.filter((it) => !it.attach);
+    const ids = await this.ledger.saveAll(rows.map((it) => ({
       type: it.type, amount: it.item.amount, walletId: it.walletId, toWalletId: it.toWalletId, categoryId: it.categoryId, note: it.item.place, basket: it.basket,
       occurredAt: Math.min(this.ledger.startOf(it.day) + noon, Math.max(this.ledger.now(), this.ledger.startOf(it.day))),
     })));
+    const debts = ids.filter((_, index) => rows[index].debt && rows[index].asDebt);
+    if (debts.length) this.moved = await this.ledger.moveToInstallments(this.ledger.installmentPlans(debts));
+    return ids;
   }
 }

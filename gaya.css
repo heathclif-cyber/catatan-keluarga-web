@@ -314,4 +314,6 @@ dialog::backdrop { background: #03150f8c; }
 
 /* Transaksi yang sudah pernah dicatat harus langsung terlihat. */
 .notice.recorded, .review-text .recorded { background: color-mix(in srgb, var(--marker) 28%, var(--card)); color: var(--ink); }
+.debt-pick { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 14px; font-weight: 600; color: var(--primary); }
+.debt-pick input { width: 20px; height: 20px; margin: 0; accent-color: var(--primary); }
 .review-text .recorded { width: 100%; margin: 4px 0; padding: 8px 12px; border-radius: 12px; }
