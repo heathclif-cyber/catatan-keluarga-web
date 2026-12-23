@@ -5,6 +5,7 @@ import {
 } from './dom.js';
 import { Entry } from './entry.js';
 import { FamilyError } from './client.js';
+import { DEBT_KINDS, LEVELS, SAFE_CONSUMER, debtSummary, estimateIncome, level, percent } from './debt.js';
 import { months, nextDue, remaining } from './ledger.js';
 import { rupiah, short, group } from './money.js';
 import { advice, comparison, headline, monthPace, report, syncText } from './summary.js';
@@ -111,7 +112,9 @@ function installmentPanel(app, month, mask) {
   const items = app.ledger.installments();
   const upcoming = items.map((item) => ({ item, due: nextDue(item, month.today) })).filter((it) => it.due !== null)
     .sort((a, b) => a.due - b.due).slice(0, 3);
+  const debt = debtSummary(items, app.ledger.income, month.today);
   return panel({ title: 'Cicilan', action: items.length ? 'Atur' : 'Tambah', onaction: () => app.open('cicilan') },
+    upcoming.length > 0 && debt.income > 0 && h('p.muted.pad', {}, `${percent(debt.perMonth, debt.income)} dari penghasilan · ${LEVELS[level(debt.perMonth, debt.income)][0]}`),
     !upcoming.length && h('p.muted.pad', {}, items.length ? 'Semua cicilan sudah selesai.' : 'Isi sekali, lalu saldo berkurang sendiri setiap bulan sampai lunas.'),
     upcoming.map(({ item, due }) => installmentRow(item, dayLabel(due, month.today), mask(item.amount))));
 }
@@ -358,8 +361,80 @@ export function editor(app, id) {
 const installmentRow = (item, detail, amount, onclick) =>
   h(onclick ? 'button.row' : '.row', { onclick }, tile('calendar'), h('span.row-text', {}, h('b', {}, item.name), h('small', {}, detail)), h('span.amount', {}, amount));
 
+const LEVEL_COLORS = { HEALTHY: 'var(--income)', CAREFUL: 'var(--marker)', HEAVY: 'var(--error)' };
+
+function ratioPanel(app, debt) {
+  const { income, perMonth, consumer, unsorted } = debt;
+  if (!income) {
+    return panel({ title: 'Rasio cicilan' }, h('.pad.gap', {},
+      h('p.muted', {}, 'Isi penghasilan bulanan keluarga, supaya terlihat apakah cicilannya masih sehat.'),
+      perMonth > 0 && h('p', {}, `Cicilan per bulan ${rupiah(perMonth)}.`),
+      h('button.main', { onclick: () => app.open('penghasilan') }, 'Isi penghasilan')));
+  }
+  const state = level(perMonth, income);
+  const [name, meaning] = LEVELS[state];
+  return panel({ title: 'Rasio cicilan', action: 'Ubah penghasilan', onaction: () => app.open('penghasilan') }, h('.pad.gap', {},
+    h('.ratio', {}, bigAmount(percent(perMonth, income)), h('span.level', { css: { '--color': LEVEL_COLORS[state] } }, name)),
+    gauge(perMonth, income, LEVEL_COLORS[state]),
+    h('p', {}, `${rupiah(perMonth)} dari ${rupiah(income)} per bulan. ${meaning}`),
+    consumer > 0 && h('p.muted', {}, consumerText(consumer, income)),
+    unsorted > 0 && h('p.muted', {}, `${unsorted} cicilan belum diberi jenis. Sentuh cicilannya untuk memilih.`)));
+}
+
+const consumerText = (consumer, income) => (consumer * 100 <= income * SAFE_CONSUMER
+  ? `Utang konsumtif ${percent(consumer, income)}, masih di dalam anjuran 10%.` : `Utang konsumtif ${percent(consumer, income)}, lewat dari anjuran 10%.`);
+
+/** Penuh di 50%; garisnya menandai batas 30%. */
+const gauge = (perMonth, income, color) => h('.gauge', { 'aria-hidden': 'true' }, bar(perMonth / income / 0.5, color), h('i'), h('small', {}, 'batas 30%'));
+
+function stepsPanel({ steps, outstanding, income }) {
+  return panel({ title: 'Ke depan' }, h('.pad.gap', {},
+    h('p', {}, `Sisa yang harus dibayar ${rupiah(outstanding)}, lunas semua ${monthLabel(steps.at(-1).month)}.`),
+    steps.slice(0, 6).map(({ month, names, after }) => h('.step', {},
+      h('span', {}, h('b', {}, `${names.join(', ')} lunas`), h('small', {}, monthLabel(month))),
+      h('span', {}, after ? [h('b', {}, income ? percent(after, income) : rupiah(after)), h('small', {}, income ? `${rupiah(after)} per bulan` : 'per bulan')] : h('b', {}, 'Bebas cicilan')))),
+    h('p.muted.small', {}, 'Dihitung dari sisa angsuran. Kalau dilunasi lebih cepat, angka dari bank bisa berbeda.')));
+}
+
+function simulationPanel(ledger) {
+  let amount = 0;
+  const result = h('div', { role: 'status' });
+  const render = () => {
+    const { income, perMonth, room, consumerRoom } = debtSummary(ledger.installments(), ledger.income, today());
+    if (!income) return;
+    const after = perMonth + amount;
+    const [name, meaning] = LEVELS[level(after, income)];
+    result.replaceChildren(...(amount ? [h('p', {}, h('b', {}, `Rasionya menjadi ${percent(after, income)}: ${name}.`)), h('p.muted', {}, meaning)]
+      : [h('p.muted', {}, room ? `Sampai batas 30%, masih ada ruang ${rupiah(room)} per bulan. Untuk utang konsumtif, ${consumerRoom ? `paling banyak ${rupiah(consumerRoom)}` : 'ruangnya sudah habis'}.`
+        : 'Sudah tidak ada ruang untuk cicilan baru.')]));
+  };
+  // Hasilnya di atas isian, supaya tidak tertutup keyboard.
+  const root = panel({ title: 'Coba cicilan baru' }, h('.pad.gap', {}, result, field('Nominal per bulan', amountInput('', (digits) => { amount = Number(digits); render(); }))));
+  return { root, render };
+}
+
+export function incomeForm(app) {
+  const { ledger } = app;
+  let digits = ledger.income ? String(ledger.income) : '';
+  const estimate = estimateIncome(ledger.salaries(PayPeriod.of(today(), ledger.preferences.payday)));
+  const save = h('button.main', { onclick: () => app.once(async () => { await ledger.setIncome(Number(digits)); app.back(); }) });
+  const change = (value) => {
+    digits = value;
+    save.disabled = !Number(digits);
+    save.textContent = Number(digits) ? 'Simpan' : 'Isi nominalnya dulu';
+  };
+  const input = amountInput(digits, change);
+  change(digits);
+  return { root: h('.page.form', {}, formHeader('Penghasilan keluarga', app.back),
+    h('p', {}, 'Jumlahkan penghasilan rutin semua anggota keluarga dalam sebulan. THR dan bonus jangan dihitung.'),
+    field('Penghasilan per bulan', input),
+    estimate && h('button.tonal', { onclick: () => { input.value = group(estimate); change(String(estimate)); } }, `Pakai gaji tercatat, ${rupiah(estimate)}`),
+    save, h('p.muted.small', {}, 'Angka ini dipakai bersama oleh semua anggota keluarga, dan hanya untuk menghitung rasio. Saldo tidak berubah.')) };
+}
+
 export function installments(app) {
   const { ledger } = app;
+  const { root: simulation, render: renderSimulation } = simulationPanel(ledger);
   const root = h('.page.form');
   const render = () => {
     const now = today();
@@ -367,16 +442,20 @@ export function installments(app) {
     const active = items.filter((it) => remaining(it, now) > 0).sort((a, b) => nextDue(a, now) - nextDue(b, now));
     const finished = items.filter((it) => remaining(it, now) === 0);
     const edit = (it) => () => app.open('ubah-cicilan', it.id);
+    const debt = debtSummary(items, ledger.income, now);
+    renderSimulation();
     root.replaceChildren(...[
       formHeader('Cicilan', app.back),
-      items.length ? h('.total', {}, h('p.muted', {}, 'Cicilan per bulan'), bigAmount(rupiah(active.reduce((sum, it) => sum + it.amount, 0))))
-        : panel({}, empty('Belum ada cicilan', 'Isi sekali saja. Setiap jatuh tempo, saldo dompet berkurang sendiri sampai bulan terakhir.')),
+      ratioPanel(app, debt),
+      !items.length && panel({}, empty('Belum ada cicilan', 'Isi sekali saja. Setiap jatuh tempo, saldo dompet berkurang sendiri sampai bulan terakhir.')),
       ...active.map((it) => {
         const left = remaining(it, now);
-        return panel({}, installmentRow(it, `Tanggal ${it.day_of_month} dari ${ledger.walletName(it.wallet_id)}`, rupiah(it.amount), edit(it)),
+        return panel({}, installmentRow(it, `${DEBT_KINDS[it.kind]?.[0] ?? 'Jenis belum dipilih'}, tanggal ${it.day_of_month} dari ${ledger.walletName(it.wallet_id)}`, rupiah(it.amount), edit(it)),
           h('.pad', {}, bar(1 - left / months(it), COLORS[1]), h('p.muted.small', {}, `${left} kali lagi (${rupiah(it.amount * left)}), sampai ${monthLabel(it.last_month)}`)));
       }),
       h('button.tonal', { onclick: () => app.open('ubah-cicilan') }, 'Tambah cicilan'),
+      debt.steps.length > 0 && stepsPanel(debt),
+      debt.income > 0 && simulation,
       finished.length && panel({ title: 'Sudah selesai' }, finished.map((it) => installmentRow(it, `Selesai ${monthLabel(it.last_month)}`, rupiah(it.amount), edit(it)))),
     ].filter(Boolean));
   };
@@ -391,8 +470,7 @@ export function installmentForm(app, id) {
   const existing = id ? ledger.installments().find((it) => it.id === id) : null;
   const form = {
     name: existing?.name ?? '', digits: existing ? String(existing.amount) : '', walletId: existing?.wallet_id ?? ledger.wallets()[0]?.id ?? null,
-    categoryId: existing ? existing.category_id : ledger.categories('EXPENSE').find((it) => it.name === 'Tagihan')?.id ?? null,
-    day: existing?.day_of_month ?? parts(now).date, first: existing?.first_month ?? current, last: existing?.last_month ?? current + 11,
+    day: existing?.day_of_month ?? parts(now).date, first: existing?.first_month ?? current, last: existing?.last_month ?? current + 11, kind: existing?.kind ?? null,
   };
   const set = (key, read = (it) => it) => (value) => { form[key] = read(value); render(); };
   const name = h('input', { type: 'text', maxlength: 60, value: form.name, autocomplete: 'off', oninput: () => set('name')(name.value) });
@@ -400,8 +478,8 @@ export function installmentForm(app, id) {
   const summary = h('div');
   const save = h('button.main', { onclick: () => app.once(async () => {
     await ledger.saveInstallment({
-      id: existing?.id, name: form.name, amount: Number(form.digits), walletId: form.walletId, categoryId: form.categoryId,
-      dayOfMonth: form.day, firstMonth: form.first, lastMonth: form.last,
+      id: existing?.id, name: form.name, amount: Number(form.digits), walletId: form.walletId,
+      dayOfMonth: form.day, firstMonth: form.first, lastMonth: form.last, kind: form.kind,
     });
     app.back();
   }) });
@@ -412,11 +490,11 @@ export function installmentForm(app, id) {
     const amount = Number(form.digits);
     const year = Math.floor(last / 12);
     const thisYear = parts(now).year;
-    const problem = !form.name.trim() ? 'Isi nama cicilannya dulu' : !amount ? 'Isi nominal per bulannya' : !form.walletId ? 'Pilih dompet'
+    const problem = !form.name.trim() ? 'Isi nama cicilannya dulu' : !amount ? 'Isi nominal per bulannya' : !form.kind ? 'Pilih jenis utangnya' : !form.walletId ? 'Pilih dompet'
       : last < first ? 'Bulan terakhir mendahului bulan mulai' : null;
     pickers.replaceChildren(...[
+      picker('Jenis utang', Object.entries(DEBT_KINDS).map(([id, [label, name]]) => ({ id, name: label, icon: name })), form.kind, set('kind'), 'cat_other'),
       picker('Potong dari', walletOptions(ledger), form.walletId, set('walletId')),
-      picker('Kategori', categoryOptions(ledger, 'EXPENSE'), form.categoryId, set('categoryId'), 'cat_other'),
       picker('Setiap tanggal', numbers(1, 31, String), String(day), set('day', Number)),
       !existing && picker('Mulai', numbers(current, current + 11, (it) => `${monthShort(it)} ${Math.floor(it / 12)}`), String(first), set('first', Number)),
       // Bulan dan tahun dipisah supaya cicilan panjang seperti KPR tidak perlu digulir satu per satu.
@@ -436,7 +514,8 @@ export function installmentForm(app, id) {
   }
   render();
   return { root: h('.page.form', {}, formHeader(existing ? 'Ubah cicilan' : 'Cicilan baru', app.back), field('Nama, misalnya Cicilan motor', name),
-    field('Nominal per bulan', amountInput(form.digits, set('digits'))), pickers, summary, save,
+    field('Nominal per bulan', amountInput(form.digits, set('digits'))), pickers,
+    h('p.muted.small', {}, 'Konsumtif: barang, paylater, kartu kredit. Listrik, WiFi, dan BPJS bukan utang, jadi catat sebagai pengeluaran biasa.'), summary, save,
     existing && [h('button.link.danger', { onclick: () => app.once(async () => {
       await ledger.setDeleted('installments', id, true);
       app.back();

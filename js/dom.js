@@ -39,7 +39,7 @@ export function icon(name, size = 22) {
 }
 
 const CATEGORY_ICONS = {
-  'Makan & minum': 'cat_food', 'Belanja harian': 'cat_groceries', Transportasi: 'cat_transport', Tagihan: 'cat_bill', Rumah: 'home',
+  'Makan & minum': 'cat_food', 'Belanja harian': 'cat_groceries', Transportasi: 'cat_transport', Tagihan: 'cat_bill', Cicilan: 'calendar', Rumah: 'home',
   Kesehatan: 'cat_health', 'Pendidikan & anak': 'cat_school', Hiburan: 'cat_fun', 'Sedekah & hadiah': 'cat_gift', Gaji: 'cat_salary',
   Usaha: 'cat_business', 'Pemasukan lain': 'cat_income',
 };

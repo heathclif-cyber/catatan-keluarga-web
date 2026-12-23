@@ -2,6 +2,7 @@
 // Untuk baris yang sama, updated_at terbesar yang menang, di server maupun di HP.
 import { FamilyError, OfflineError, ServerError, SignedOutError } from './client.js';
 import { newId } from './ids.js';
+import { NO_INCOME } from './ledger.js';
 import { TABLES } from './store.js';
 
 const BATCH = 500;
@@ -35,7 +36,7 @@ export class Family {
 
   pendingCount() {
     const household = this.ledger.session.householdId;
-    let count = 0;
+    let count = this.ledger.session.incomePending ? 1 : 0;
     for (const table of TABLES) for (const row of this.store.tables[table].values()) if (row.pending && row.household_id === household) count++;
     return count;
   }
@@ -160,8 +161,8 @@ export class Family {
       await this.store.write((write) => {
         this.#receive(write, page);
         const { session, members } = this.ledger;
-        const next = { ...session, rev: page.rev, householdName: page.household.name };
-        const changed = next.rev !== session.rev || next.householdName !== session.householdName
+        const next = { ...session, rev: page.rev, householdName: page.household.name, ...newerIncome(session, page.household) };
+        const changed = JSON.stringify(next) !== JSON.stringify(session)
           || JSON.stringify(members) !== JSON.stringify(page.household.members);
         if (changed) write.setMeta({ session: next, members: page.household.members });
         if (!page.more) this.#reviveUsedWallets(write);
@@ -176,7 +177,16 @@ export class Family {
       for (const row of page[table]) {
         const own = this.store.tables[table].get(row.id);
         if (own?.pending && own.updated_at > row.updated_at) continue;
-        put(table, { ...row, household_id: page.household.id, pending: false });
+        const received = { ...row, household_id: page.household.id, pending: false };
+        if (table === 'installments' && !received.kind) {
+          received.kind = own?.kind ?? null;
+          // Server baru saja diperbarui dan belum pernah menerima jenis utangnya, jadi dikirim ulang.
+          if (received.kind && page.household.income_updated_at !== undefined) {
+            received.updated_at++;
+            received.pending = true;
+          }
+        }
+        put(table, received);
       }
     }
   }
@@ -209,10 +219,14 @@ export class Family {
         }
         return [table, rows];
       }));
-      if (TABLES.every((table) => !batch[table].length)) return;
+      const { income, incomeAt, incomePending } = this.ledger.session;
+      if (!incomePending && TABLES.every((table) => !batch[table].length)) return;
       const changes = Object.fromEntries(TABLES.map((table) => [table, batch[table].map(({ pending, household_id, ...row }) => row)]));
+      if (incomePending) changes.income = { amount: income, updated_at: incomeAt };
       await this.client.call('sync_push', { p_household: householdId, p_changes: changes });
-      await this.store.write(({ put }) => {
+      await this.store.write(({ put, setMeta }) => {
+        const { session } = this.ledger;
+        if (incomePending && session.incomeAt === incomeAt) setMeta({ session: { ...session, incomePending: false } });
         for (const table of TABLES) {
           for (const sent of batch[table]) {
             // Yang diubah lagi selama pengiriman tetap ditandai belum terkirim.
@@ -308,7 +322,7 @@ export class Family {
 
   #enter({ setMeta }, household, account, rev) {
     setMeta({
-      session: { householdId: household.id, memberId: account.id, shared: true, householdName: household.name, rev },
+      session: { householdId: household.id, memberId: account.id, shared: true, householdName: household.name, rev, ...incomeOnEntry(this.ledger.session, household) },
       members: household.members,
       preferences: { ...this.ledger.preferences, setupDone: true },
     });
@@ -317,12 +331,26 @@ export class Family {
   /** Menjadi catatan pribadi lagi, dengan identitas baru supaya tidak tercampur dengan keluarga lama. */
   #detach() {
     return this.store.write((write) => {
-      const { memberId } = this.ledger.session;
+      const { memberId, income = 0, incomeAt = 0 } = this.ledger.session;
       const household = newId();
       this.#move(write, household, memberId);
-      write.setMeta({ session: { householdId: household, memberId, shared: false, householdName: '', rev: 0 }, members: [] });
+      write.setMeta({ session: { householdId: household, memberId, shared: false, householdName: '', rev: 0, income, incomeAt, incomePending: false }, members: [] });
     });
   }
+}
+
+/** Penghasilan yang terakhir diubah yang menang. Yang lebih baru di HP dikirim (lagi) ke server. */
+function newerIncome({ income = 0, incomeAt = 0, incomePending = false }, household) {
+  const at = household.income_updated_at;
+  // Server yang belum mengenal penghasilan.
+  if (at === undefined) return { income, incomeAt, incomePending };
+  return at >= incomeAt ? { income: household.income, incomeAt: at, incomePending: false } : { income, incomeAt, incomePending: true };
+}
+
+function incomeOnEntry(session, household) {
+  if (household.id === session.householdId) return newerIncome(session, household);
+  // Angka yang sudah dipakai keluarga tidak diganti oleh angka pribadi anggota yang baru masuk.
+  return newerIncome(session.shared || household.income_updated_at ? NO_INCOME : session, household);
 }
 
 /** Mengubah kegagalan teknis menjadi kalimat untuk pengguna. */

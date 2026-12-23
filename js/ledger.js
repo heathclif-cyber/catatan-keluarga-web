@@ -19,6 +19,10 @@ const DEFAULT_CATEGORIES = [
   ['Pemasukan lain', 'INCOME', 'cashback,refund,bunga bank,hadiah,dividen'],
 ];
 
+/** Penghasilan bulanan keluarga; 0 berarti belum diisi. */
+export const NO_INCOME = { income: 0, incomeAt: 0, incomePending: false };
+
+const DEBT_CATEGORY = 'Cicilan';
 const HABIT_WINDOW = 180 * 86_400_000;
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -66,7 +70,7 @@ export class Ledger {
     if (this.store.meta?.session) return;
     await this.store.write(({ put, setMeta }) => {
       const at = this.now();
-      const session = { householdId: newId(), memberId: newId(), shared: false, householdName: '', rev: 0 };
+      const session = { householdId: newId(), memberId: newId(), shared: false, householdName: '', rev: 0, ...NO_INCOME };
       setMeta({ session, members: [], preferences: { payday: 1, hideBalance: false, setupDone: false, installHint: true } });
       put('wallets', {
         id: newId(), household_id: session.householdId, owner_id: session.memberId, name: 'Tunai', kind: 'CASH',
@@ -80,6 +84,15 @@ export class Ledger {
 
   setPreference(change) {
     return this.store.write(({ setMeta }) => setMeta({ preferences: { ...this.preferences, ...change } }));
+  }
+
+  get income() { return this.session.income ?? 0; }
+
+  setIncome(income) {
+    return this.store.write(({ setMeta }) => {
+      const { session } = this;
+      setMeta({ session: { ...session, income, incomeAt: Math.max(this.now(), (session.incomeAt ?? 0) + 1), incomePending: true } });
+    });
   }
 
   /** Dihitung sekali untuk setiap versi data. */
@@ -177,6 +190,15 @@ export class Ledger {
     }));
   }
 
+  /** Gaji yang tercatat dari tiga periode terakhir sampai periode berikutnya. */
+  salaries(period) {
+    return [-3, -2, -1, 0, 1].flatMap((offset) => {
+      const { start, until } = period.plus(offset);
+      return this.between(start, until).filter((it) => it.type === 'INCOME' && this.categoryName(it.category_id) === 'Gaji')
+        .map(({ amount, note }) => ({ offset, amount, note }));
+    });
+  }
+
   lastUsedWalletId() {
     return this.transactions().find((it) => it.created_by === this.session.memberId && !it.installment_id)?.wallet_id ?? null;
   }
@@ -257,6 +279,27 @@ export class Ledger {
   }
 
   /** Perubahan hanya berlaku untuk bulan yang belum tercatat. */
+  /** Terpisah dari Tagihan, yang tidak termasuk utang. Dibuat saat cicilan pertama disimpan. */
+  #debtCategory(put) {
+    const { householdId } = this.session;
+    const categories = this.categories('EXPENSE');
+    const existing = categories.find((it) => it.name === DEBT_CATEGORY);
+    if (existing) return existing.id;
+    // Isian cepat "cicilan motor" sekarang masuk ke sini, bukan lagi ke Tagihan.
+    const bills = categories.find((it) => it.name === 'Tagihan');
+    if (bills) {
+      const keywords = bills.keywords.split(',').filter((it) => it !== 'cicilan').join(',');
+      put('categories', { ...bills, keywords, updated_at: this.#stamp(bills), pending: true });
+    }
+    // Sama di semua HP, supaya tidak ganda bila dua orang mengisi cicilan pertama bersamaan.
+    const id = nameId(`${householdId}:${DEBT_CATEGORY}`);
+    put('categories', {
+      id, household_id: householdId, name: DEBT_CATEGORY, type: 'EXPENSE', keywords: 'cicilan,angsuran,kredit,kpr,paylater',
+      sort_order: bills?.sort_order ?? 0, updated_at: this.now(), deleted_at: null, pending: true,
+    });
+    return id;
+  }
+
   async saveInstallment(draft) {
     if (!draft.name.trim() || !(draft.amount >= 1 && draft.amount <= MAX_AMOUNT) || draft.lastMonth < draft.firstMonth) {
       throw new Error('Cicilan tidak valid');
@@ -270,10 +313,11 @@ export class Ledger {
         name: draft.name.trim(),
         amount: draft.amount,
         wallet_id: draft.walletId,
-        category_id: draft.categoryId ?? null,
+        category_id: this.#debtCategory(put),
         day_of_month: draft.dayOfMonth,
         first_month: draft.firstMonth,
         last_month: draft.lastMonth,
+        kind: draft.kind ?? existing?.kind ?? null,
         created_at: existing?.created_at ?? this.now(),
         updated_at: this.#stamp(existing),
         deleted_at: null,
