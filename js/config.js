@@ -1,0 +1,1 @@
+export const CONFIG = {"url":"https://llpgcbipjiscyygiuclu.supabase.co","key":"sb_publishable_zg-JYqUT7uYTvPqik4Y3zg_luMxPC3z","googleClientId":"589071110573-og6i265mllbjtjffs6u4er6vj0tcs5rp.apps.googleusercontent.com"};

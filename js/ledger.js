@@ -1,0 +1,314 @@
+// Aturan pencatatan, sama dengan LedgerRepository.kt dan Installments.kt di Android.
+import { dayFromMillis, dayInMonth, monthOf, startMillis } from './dates.js';
+import { nameId, newId } from './ids.js';
+import { MAX_AMOUNT } from './money.js';
+
+const DEFAULT_CATEGORIES = [
+  ['Makan & minum', 'EXPENSE', 'makan,minum,kopi,sarapan,makan siang,makan malam,jajan,nasi,nasi goreng,bakso,mie,ayam,es teh,gofood,grabfood,shopeefood,restoran,warteg'],
+  ['Belanja harian', 'EXPENSE', 'belanja,sayur,beras,telur,minyak,sembako,pasar,indomaret,alfamart,supermarket,sabun,galon'],
+  ['Transportasi', 'EXPENSE', 'bensin,pertalite,pertamax,parkir,tol,ojek,gojek,grab,taksi,angkot,bus,kereta,servis motor,servis mobil'],
+  ['Tagihan', 'EXPENSE', 'listrik,token listrik,pln,air,pdam,internet,wifi,indihome,pulsa,paket data,bpjs,cicilan,pajak'],
+  ['Rumah', 'EXPENSE', 'kontrakan,sewa,kos,perabot,renovasi,arisan,iuran'],
+  ['Kesehatan', 'EXPENSE', 'obat,dokter,apotek,klinik,rumah sakit,vitamin'],
+  ['Pendidikan & anak', 'EXPENSE', 'sekolah,spp,kursus,les,buku,susu,popok,uang saku,mainan'],
+  ['Hiburan', 'EXPENSE', 'nonton,bioskop,netflix,spotify,game,liburan,wisata,hotel'],
+  ['Sedekah & hadiah', 'EXPENSE', 'sedekah,zakat,infak,infaq,donasi,kado,kondangan'],
+  ['Lainnya', 'EXPENSE', ''],
+  ['Gaji', 'INCOME', 'gaji,gajian,thr,bonus,lembur,honor'],
+  ['Usaha', 'INCOME', 'jualan,hasil jualan,penjualan,omzet,laba,proyek'],
+  ['Pemasukan lain', 'INCOME', 'cashback,refund,bunga bank,hadiah,dividen'],
+];
+
+const HABIT_WINDOW = 180 * 86_400_000;
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// Cicilan
+
+export const months = (item) => item.last_month - item.first_month + 1;
+export const dueIn = (item, month) => dayInMonth(month, item.day_of_month);
+export const nextDue = (item, today) => {
+  const current = monthOf(today);
+  for (let month = Math.max(item.first_month, current); month <= item.last_month; month++) {
+    if (dueIn(item, month) > today) return dueIn(item, month);
+  }
+  return null;
+};
+/** Berapa kali lagi harus dibayar setelah hari ini. */
+export const remaining = (item, today) => {
+  const next = nextDue(item, today);
+  return next === null ? 0 : item.last_month - monthOf(next) + 1;
+};
+/** Yang belum jatuh tempo di [period], jadi belum mengurangi saldo. */
+export const pendingIn = (item, period, today) => {
+  let total = 0;
+  for (let month = Math.max(item.first_month, monthOf(period.start)); month <= Math.min(item.last_month, monthOf(period.lastDay)); month++) {
+    const due = dueIn(item, month);
+    if (due > today && due >= period.start && due < period.until) total += item.amount;
+  }
+  return total;
+};
+
+export class Ledger {
+  #cache = new Map();
+  #cachedVersion = -1;
+
+  constructor(store, now = Date.now) {
+    this.store = store;
+    this.now = now;
+  }
+
+  get session() { return this.store.meta.session; }
+  get members() { return this.store.meta.members; }
+  get preferences() { return this.store.meta.preferences; }
+
+  /** Data awal dibuat saat pertama kali dibuka. */
+  async prepare() {
+    if (this.store.meta?.session) return;
+    await this.store.write(({ put, setMeta }) => {
+      const at = this.now();
+      const session = { householdId: newId(), memberId: newId(), shared: false, householdName: '', rev: 0 };
+      setMeta({ session, members: [], preferences: { payday: 1, hideBalance: false, setupDone: false, installHint: true } });
+      put('wallets', {
+        id: newId(), household_id: session.householdId, owner_id: session.memberId, name: 'Tunai', kind: 'CASH',
+        initial_balance: 0, created_at: at, updated_at: at, deleted_at: null, pending: true,
+      });
+      DEFAULT_CATEGORIES.forEach(([name, type, keywords], sort_order) => put('categories', {
+        id: newId(), household_id: session.householdId, name, type, keywords, sort_order, updated_at: at, deleted_at: null, pending: true,
+      }));
+    });
+  }
+
+  setPreference(change) {
+    return this.store.write(({ setMeta }) => setMeta({ preferences: { ...this.preferences, ...change } }));
+  }
+
+  /** Dihitung sekali untuk setiap versi data. */
+  #once(key, compute) {
+    if (this.#cachedVersion !== this.store.version) {
+      this.#cache.clear();
+      this.#cachedVersion = this.store.version;
+    }
+    if (!this.#cache.has(key)) this.#cache.set(key, compute());
+    return this.#cache.get(key);
+  }
+
+  #active(table) {
+    const household = this.session.householdId;
+    return [...this.store.tables[table].values()].filter((row) => row.household_id === household && row.deleted_at === null);
+  }
+
+  /** Terbaru lebih dulu. */
+  transactions() {
+    return this.#once('transactions', () => {
+      // Seperti JOIN di Android: transaksi yang dompetnya belum diterima belum ditampilkan.
+      const rows = this.#active('transactions').filter((it) => this.store.tables.wallets.has(it.wallet_id));
+      return rows.sort((a, b) => b.occurred_at - a.occurred_at || byText(b.id, a.id));
+    });
+  }
+
+  wallets() {
+    return this.#once('wallets', () => {
+      const totals = new Map();
+      const add = (id, amount) => totals.set(id, (totals.get(id) ?? 0) + amount);
+      for (const it of this.#active('transactions')) {
+        add(it.wallet_id, it.type === 'INCOME' ? it.amount : -it.amount);
+        if (it.to_wallet_id) add(it.to_wallet_id, it.amount);
+      }
+      return this.#active('wallets')
+        .sort((a, b) => a.created_at - b.created_at || byText(a.id, b.id))
+        .map((wallet) => ({ ...wallet, balance: wallet.initial_balance + (totals.get(wallet.id) ?? 0) }));
+    });
+  }
+
+  categories(type) {
+    const all = this.#once('categories', () => this.#active('categories').sort((a, b) => a.sort_order - b.sort_order));
+    return type ? all.filter((it) => it.type === type) : all;
+  }
+
+  installments() {
+    return this.#once('installments', () =>
+      this.#active('installments').sort((a, b) => a.day_of_month - b.day_of_month || a.created_at - b.created_at));
+  }
+
+  transaction(id) {
+    const row = this.store.tables.transactions.get(id);
+    return row && row.deleted_at === null ? row : null;
+  }
+
+  walletName(id) { return this.store.tables.wallets.get(id)?.name ?? ''; }
+  categoryName(id) { return this.store.tables.categories.get(id)?.name ?? null; }
+  /** Yang mencatat; hanya disebut bila anggota keluarganya lebih dari satu. */
+  memberName(id) { return this.members.length > 1 ? this.members.find((it) => it.id === id)?.name ?? null : null; }
+
+  between(from, until) {
+    const start = startMillis(from);
+    const end = startMillis(until);
+    return this.transactions().filter((it) => it.occurred_at >= start && it.occurred_at < end);
+  }
+
+  /** Transfer antar dompet bukan pemasukan maupun pengeluaran, jadi tidak ikut dihitung. */
+  categoryTotals(period) {
+    const totals = new Map();
+    for (const it of this.between(period.start, period.until)) {
+      if (it.type === 'TRANSFER') continue;
+      const key = `${it.type}|${it.category_id}`;
+      const row = totals.get(key) ?? { type: it.type, categoryId: it.category_id, name: this.categoryName(it.category_id), total: 0, count: 0 };
+      row.total += it.amount;
+      row.count++;
+      totals.set(key, row);
+    }
+    return [...totals.values()].sort((a, b) => b.total - a.total);
+  }
+
+  /** Pengeluaran per hari; hari pertama periode bernomor 1. */
+  dailySpending(period) {
+    const days = new Map();
+    for (const it of this.between(period.start, period.until)) {
+      if (it.type !== 'EXPENSE') continue;
+      const number = period.numberOf(dayFromMillis(it.occurred_at));
+      days.set(number, (days.get(number) ?? 0) + it.amount);
+    }
+    return days;
+  }
+
+  spendingHistory(last, count) {
+    return Array.from({ length: count }, (_, index) => last.plus(index - count + 1)).map((period) => ({
+      period, total: this.between(period.start, period.until).reduce((sum, it) => (it.type === 'EXPENSE' ? sum + it.amount : sum), 0),
+    }));
+  }
+
+  lastUsedWalletId() {
+    return this.transactions().find((it) => it.created_by === this.session.memberId && !it.installment_id)?.wallet_id ?? null;
+  }
+
+  /** Kebiasaan enam bulan terakhir, yang paling sering lebih dulu; isinya dari catatan terbaru. */
+  habits() {
+    return this.#once('habits', () => {
+      const since = this.now() - HABIT_WINDOW;
+      const found = new Map();
+      for (const it of this.transactions()) {
+        if (it.occurred_at < since) break;
+        if (it.type === 'TRANSFER' || !it.note || it.installment_id) continue;
+        const key = it.note.toLowerCase();
+        const habit = found.get(key);
+        if (habit) habit.uses++;
+        else found.set(key, { note: it.note, type: it.type, amount: it.amount, walletId: it.wallet_id, categoryId: it.category_id, uses: 1, last: it.occurred_at });
+      }
+      return [...found.values()].sort((a, b) => b.uses - a.uses || b.last - a.last);
+    });
+  }
+
+  /** updated_at baris yang sama harus selalu naik, karena yang terbesar yang menang saat sinkronisasi. */
+  #stamp(existing) { return Math.max(this.now(), (existing?.updated_at ?? 0) + 1); }
+
+  save(draft) {
+    const isTransfer = draft.type === 'TRANSFER';
+    if (!(Number.isInteger(draft.amount) && draft.amount >= 1 && draft.amount <= MAX_AMOUNT)) throw new Error('Nominal tidak valid');
+    if (isTransfer && (!draft.toWalletId || draft.toWalletId === draft.walletId)) throw new Error('Transfer butuh dua dompet berbeda');
+    return this.store.write(({ put }) => {
+      const existing = draft.id ? this.transaction(draft.id) : null;
+      const row = {
+        id: existing?.id ?? newId(),
+        household_id: this.session.householdId,
+        created_by: existing?.created_by ?? this.session.memberId,
+        type: draft.type,
+        amount: draft.amount,
+        wallet_id: draft.walletId,
+        to_wallet_id: isTransfer ? draft.toWalletId : null,
+        category_id: isTransfer ? null : draft.categoryId ?? null,
+        note: draft.note.trim(),
+        occurred_at: draft.occurredAt,
+        created_at: existing?.created_at ?? this.now(),
+        updated_at: this.#stamp(existing),
+        deleted_at: null,
+        installment_id: existing?.installment_id ?? null,
+        pending: true,
+      };
+      put('transactions', row);
+      return row.id;
+    });
+  }
+
+  setDeleted(table, id, deleted) {
+    return this.store.write(({ put }) => {
+      const row = this.store.tables[table].get(id);
+      if (row) put(table, { ...row, deleted_at: deleted ? this.now() : null, updated_at: this.#stamp(row), pending: true });
+    });
+  }
+
+  saveWallet({ id, name, kind, initialBalance }) {
+    if (!name.trim()) throw new Error('Nama dompet kosong');
+    return this.store.write(({ put }) => {
+      const existing = id ? this.store.tables.wallets.get(id) : null;
+      const at = this.now();
+      put('wallets', {
+        id: newId(), household_id: this.session.householdId, owner_id: this.session.memberId, created_at: at, deleted_at: null,
+        ...existing, name: name.trim(), kind, initial_balance: initialBalance, updated_at: this.#stamp(existing), pending: true,
+      });
+    });
+  }
+
+  /** false bila dompet masih punya transaksi atau cicilan. */
+  async deleteWallet(id) {
+    const used = [...this.store.tables.transactions.values()].some((it) => it.deleted_at === null && (it.wallet_id === id || it.to_wallet_id === id))
+      || [...this.store.tables.installments.values()].some((it) => it.deleted_at === null && it.wallet_id === id);
+    if (!used) await this.setDeleted('wallets', id, true);
+    return !used;
+  }
+
+  /** Perubahan hanya berlaku untuk bulan yang belum tercatat. */
+  async saveInstallment(draft) {
+    if (!draft.name.trim() || !(draft.amount >= 1 && draft.amount <= MAX_AMOUNT) || draft.lastMonth < draft.firstMonth) {
+      throw new Error('Cicilan tidak valid');
+    }
+    await this.store.write(({ put }) => {
+      const existing = draft.id ? this.store.tables.installments.get(draft.id) : null;
+      put('installments', {
+        id: existing?.id ?? newId(),
+        household_id: this.session.householdId,
+        created_by: existing?.created_by ?? this.session.memberId,
+        name: draft.name.trim(),
+        amount: draft.amount,
+        wallet_id: draft.walletId,
+        category_id: draft.categoryId ?? null,
+        day_of_month: draft.dayOfMonth,
+        first_month: draft.firstMonth,
+        last_month: draft.lastMonth,
+        created_at: existing?.created_at ?? this.now(),
+        updated_at: this.#stamp(existing),
+        deleted_at: null,
+        pending: true,
+      });
+    });
+    await this.recordDueInstallments();
+  }
+
+  /**
+   * Mencatat semua cicilan yang sudah jatuh tempo, termasuk bulan-bulan saat aplikasi tidak dibuka.
+   * Aman dipanggil berulang kali. Hasilnya jumlah transaksi baru.
+   */
+  recordDueInstallments() {
+    return this.store.write(({ put }) => {
+      const today = dayFromMillis(this.now());
+      let recorded = 0;
+      for (const item of this.installments()) {
+        for (let month = item.first_month; month <= Math.min(item.last_month, monthOf(today)); month++) {
+          const due = dueIn(item, month);
+          const id = nameId(`${item.id}:${month}`);
+          // Yang sudah ada dilewati, termasuk yang sudah dihapus pengguna.
+          if (due > today || this.store.tables.transactions.has(id)) continue;
+          put('transactions', {
+            id, household_id: item.household_id, created_by: item.created_by, type: 'EXPENSE', amount: item.amount,
+            wallet_id: item.wallet_id, to_wallet_id: null, category_id: item.category_id, note: item.name,
+            occurred_at: startMillis(due), created_at: this.now(),
+            // Bukan waktu sekarang: perubahan orang dari HP lain harus menang atas pencatatan otomatis.
+            updated_at: startMillis(due),
+            deleted_at: null, installment_id: item.id, pending: true,
+          });
+          recorded++;
+        }
+      }
+      return recorded;
+    });
+  }
+}

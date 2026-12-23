@@ -1,0 +1,105 @@
+// Isian layar catat, sama dengan EditorViewModel.kt.
+import { moveToDay, today } from './dates.js';
+import { parse } from './parser.js';
+import { rupiah } from './money.js';
+
+const NOTHING = { type: 'EXPENSE', amount: null, walletId: null, toWalletId: null, categoryId: null, note: '', daysAgo: 0 };
+
+export class Entry {
+  #last = null;
+
+  constructor(ledger, id = null) {
+    this.ledger = ledger;
+    const row = id && ledger.transaction(id);
+    if (row) {
+      Object.assign(this, {
+        id: row.id, type: row.type, digits: String(row.amount), walletId: row.wallet_id, toWalletId: row.to_wallet_id,
+        categoryId: row.category_id, note: row.note, occurredAt: row.occurred_at,
+      });
+      return;
+    }
+    const wallets = ledger.wallets().map((it) => it.id);
+    const last = ledger.lastUsedWalletId();
+    Object.assign(this, {
+      id: null, type: 'EXPENSE', digits: '', walletId: wallets.includes(last) ? last : wallets[0] ?? null, toWalletId: null,
+      categoryId: null, note: '', occurredAt: ledger.now(),
+    });
+  }
+
+  get problem() {
+    const isTransfer = this.type === 'TRANSFER';
+    if (!Number(this.digits)) return 'Isi nominalnya dulu.';
+    if (!this.walletId) return isTransfer ? 'Pilih dompet asal.' : 'Pilih dompet.';
+    if (isTransfer && !this.toWalletId) return 'Pilih dompet tujuan.';
+    if (isTransfer && this.toWalletId === this.walletId) return 'Dompet asal dan tujuan harus berbeda.';
+    return null;
+  }
+
+  /** Kalimat siap pakai dari hal yang sering dicatat. */
+  shortcuts() {
+    return this.ledger.habits().filter((it) => it.uses >= 2).slice(0, 6)
+      .map((it) => [it.note, rupiah(it.amount), this.ledger.walletName(it.walletId)].filter(Boolean).join(' '));
+  }
+
+  #read(text) {
+    const categories = this.ledger.categories();
+    const parsed = parse(text, this.ledger.wallets(), categories.map((it) => ({ ...it, keywords: it.keywords.split(',').filter(Boolean) })));
+    if (parsed.type === 'TRANSFER') return parsed;
+    // Kategori yang pernah dipilih untuk catatan yang sama mengalahkan kata kunci bawaan.
+    const habit = this.ledger.habits().find((it) => it.note.toLowerCase() === parsed.note.toLowerCase());
+    return habit && categories.some((it) => it.id === habit.categoryId) ? { ...parsed, type: habit.type, categoryId: habit.categoryId } : parsed;
+  }
+
+  /**
+   * Untuk transaksi baru, catatan dibaca sebagai kalimat ("kopi 25rb gopay kemarin").
+   * Hanya bagian yang berubah yang diterapkan, supaya pilihan manual tidak tertimpa.
+   */
+  setNote(text) {
+    this.note = text.slice(0, 200);
+    if (this.id) return;
+    const now = this.#read(this.note);
+    const before = this.#last ?? NOTHING;
+    this.#last = now;
+    const changed = (key) => now[key] !== before[key];
+    if (changed('type')) this.setType(now.type);
+    if (changed('amount')) {
+      // Nominal yang dihapus dari kalimat ikut hilang, kecuali sudah diubah lewat tombol angka.
+      if (now.amount !== null) this.digits = String(now.amount);
+      else if (this.digits === String(before.amount)) this.digits = '';
+    }
+    if (now.type === 'TRANSFER') {
+      if (Object.keys(now).some(changed)) Object.assign(this, { walletId: now.walletId, toWalletId: now.toWalletId });
+    } else if (now.walletId && changed('walletId')) {
+      this.walletId = now.walletId;
+    }
+    if (changed('categoryId') && now.type === this.type) this.categoryId = now.categoryId;
+    if (changed('daysAgo')) this.occurredAt = moveToDay(this.ledger.now(), today() - now.daysAgo);
+  }
+
+  setType(type) {
+    // Kategori pengeluaran tidak berlaku untuk pemasukan, dan sebaliknya.
+    if (this.type !== type) Object.assign(this, { type, categoryId: null, toWalletId: null });
+  }
+
+  setWallet(id) {
+    this.walletId = id;
+    if (this.toWalletId === id) this.toWalletId = null;
+  }
+
+  setDay(day) { this.occurredAt = moveToDay(this.occurredAt, day); }
+
+  press(key) {
+    const digits = key === 'hapus' ? this.digits.slice(0, -1) : (this.digits + key).replace(/^0+/, '');
+    if (digits.length <= 12) this.digits = digits;
+  }
+
+  save() {
+    // Nominal, dompet, dan tanggal tidak perlu tersimpan dua kali di dalam catatan.
+    const read = this.id ? null : this.#last;
+    const note = read && (read.amount === null || String(read.amount) === this.digits) ? read.note : this.note;
+    return this.ledger.save({
+      id: this.id, type: this.type, amount: Number(this.digits), walletId: this.walletId, toWalletId: this.toWalletId,
+      categoryId: this.categoryId, note, occurredAt: this.occurredAt,
+    });
+  }
+}
