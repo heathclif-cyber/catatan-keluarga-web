@@ -705,12 +705,24 @@ const consumerText = (consumer, income) => (consumer * 100 <= income * SAFE_CONS
 /** Penuh di 50%; garisnya menandai batas 30%. */
 const gauge = (perMonth, income, color) => h('.gauge', { 'aria-hidden': 'true' }, bar(perMonth / income / 0.5, color), h('i'), h('small', {}, 'batas 30%'));
 
-function stepsPanel({ steps, outstanding, income }) {
-  return panel({ title: 'Ke depan' }, h('.pad.gap', {},
-    h('p', {}, `Sisa yang harus dibayar ${rupiah(outstanding)}, lunas semua ${monthLabel(steps.at(-1).month)}.`),
-    steps.slice(0, 6).map(({ month, names, after }) => h('.step', {},
-      h('span', {}, h('b', {}, `${names.join(', ')} lunas`), h('small', {}, monthLabel(month))),
-      h('span', {}, after ? [h('b', {}, income ? percent(after, income) : rupiah(after)), h('small', {}, income ? `${rupiah(after)} per bulan` : 'per bulan')] : h('b', {}, 'Bebas cicilan')))),
+/** Lebih dari ini, daftarnya diringkas dulu. */
+const FEW_STEPS = 4;
+
+/** Setiap baris: kapan, apa yang lunas, dan cicilan per bulan yang tersisa sesudahnya. */
+function stepsPanel({ steps, outstanding, income, perMonth, safeAfter }, isOpen, onopen) {
+  const max = Math.max(perMonth, ...steps.map((it) => it.after));
+  const step = (when, what, after) => h('.step', {},
+    h('.step-top', {}, h('b', {}, when), h('b', {}, after ? rupiah(after) : 'Bebas cicilan')),
+    h('.step-top', {}, h('small', {}, what), after > 0 && income > 0 && h('small', {}, `${percent(after, income)} penghasilan`)),
+    bar(max ? after / max : 0, income ? LEVEL_COLORS[level(after, income)] : COLORS[1]));
+  const brief = steps.length > FEW_STEPS + 1 && !isOpen;
+  return panel({ title: 'Kapan cicilan berkurang' }, h('.pad.gap', {},
+    h('.facts', {}, h('span', {}, h('small', {}, 'Sisa semuanya'), h('b', {}, rupiah(outstanding))), h('span', {}, h('small', {}, 'Lunas semua'), h('b', {}, monthLabel(steps.at(-1).month)))),
+    safeAfter !== null && h('p.versus', {}, `Kembali di bawah batas 30% setelah ${monthLabel(safeAfter)}.`),
+    h('p.muted.small', {}, 'Angka di kanan adalah cicilan per bulan.'),
+    step('Sekarang', 'Semua cicilan berjalan', perMonth),
+    (brief ? steps.slice(0, FEW_STEPS) : steps).map((it) => step(`Setelah ${monthLabel(it.month)}`, `${it.names.join(', ')} lunas, ${rupiah(it.freed)}`, it.after)),
+    brief && h('button.tonal', { onclick: onopen }, `Lihat semua (${steps.length})`),
     h('p.muted.small', {}, 'Dihitung dari sisa angsuran. Kalau dilunasi lebih cepat, angka dari bank bisa berbeda.')));
 }
 
@@ -718,13 +730,13 @@ function simulationPanel(ledger) {
   let amount = 0;
   const result = h('div', { role: 'status' });
   const render = () => {
-    const { income, perMonth, room, consumerRoom } = debtSummary(ledger.installments(), ledger.income, today());
+    const { income, perMonth, room, consumerRoom, safeAfter } = debtSummary(ledger.installments(), ledger.income, today());
     if (!income) return;
     const after = perMonth + amount;
     const [name, meaning] = LEVELS[level(after, income)];
     result.replaceChildren(...(amount ? [h('p', {}, h('b', {}, `Rasionya menjadi ${percent(after, income)}: ${name}.`)), h('p.muted', {}, meaning)]
       : [h('p.muted', {}, room ? `Sampai batas 30%, masih ada ruang ${rupiah(room)} per bulan. Untuk utang konsumtif, ${consumerRoom ? `paling banyak ${rupiah(consumerRoom)}` : 'ruangnya sudah habis'}.`
-        : 'Sudah tidak ada ruang untuk cicilan baru.')]));
+        : safeAfter === null ? 'Sudah tidak ada ruang untuk cicilan baru.' : `Belum ada ruang untuk cicilan baru sampai ${monthLabel(safeAfter)}.`)]));
   };
   // Hasilnya di atas isian, supaya tidak tertutup keyboard.
   const root = panel({ title: 'Coba cicilan baru' }, h('.pad.gap', {}, result, field('Nominal per bulan', amountInput('', (digits) => { amount = Number(digits); render(); }))));
@@ -818,6 +830,7 @@ export function installments(app) {
   const { ledger } = app;
   const { root: simulation, render: renderSimulation } = simulationPanel(ledger);
   const root = h('.page.form');
+  let isOpen = false;
   const render = () => {
     const now = today();
     const items = ledger.installments();
@@ -839,7 +852,7 @@ export function installments(app) {
       }),
       h('button.tonal', { onclick: () => app.open('ubah-cicilan') }, 'Tambah cicilan'),
       h('p.muted.small', {}, 'Cicilan yang terlanjur dicatat sebagai pengeluaran: buka catatannya di Transaksi, lalu tekan Jadikan cicilan.'),
-      debt.steps.length > 0 && stepsPanel(debt),
+      debt.steps.length > 0 && stepsPanel(debt, isOpen, () => { isOpen = true; render(); }),
       debt.income > 0 && simulation,
       finished.length && panel({ title: 'Sudah selesai' }, finished.map((it) => installmentRow(it, `Selesai ${monthLabel(it.last_month)}`, rupiah(it.amount), edit(it)))),
     ].filter(Boolean));

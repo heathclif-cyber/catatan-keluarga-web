@@ -198,12 +198,15 @@ nav { position: fixed; left: 0; right: 0; bottom: 0; max-width: 560px; margin: a
 .gauge { position: relative; padding-bottom: 20px; }
 .gauge i { position: absolute; left: 60%; top: -3px; width: 2px; height: 15px; background: var(--ink); }
 .gauge small { position: absolute; left: 60%; bottom: 0; transform: translateX(-50%); color: var(--soft); }
-.step { display: flex; gap: 12px; }
-.step span { min-width: 0; }
-.step span:first-child { flex: 1; }
-.step span:last-child { text-align: right; white-space: nowrap; }
-.step > span > * { display: block; }
-.step small { color: var(--soft); }
+.step { display: grid; gap: 4px; padding-top: 4px; }
+.step-top { display: flex; justify-content: space-between; gap: 12px; }
+.step-top > :last-child:not(:first-child) { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.step small, .facts small { color: var(--soft); }
+.step .bar { margin-top: 3px; height: 7px; }
+.facts { display: flex; flex-wrap: wrap; gap: 10px 28px; }
+.facts span > * { display: block; }
+.facts b { font-size: 18px; }
+.gap > .versus { margin: 0; }
 
 /* Tagihan dan kesehatan */
 .late { color: var(--error) !important; }

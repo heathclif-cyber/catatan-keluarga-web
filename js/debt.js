@@ -33,16 +33,27 @@ export function debtSummary(items, income, today) {
   const consumer = sum(running.filter((it) => it.kind === 'CONSUMER'));
   const ends = [...new Set(unfinished.map((it) => it.last_month))].sort((a, b) => a - b);
   const room = Math.max(0, Math.floor((income * SAFE) / 100) - perMonth);
+  /** Beban per bulan setelah tiap cicilan lunas. */
+  const steps = ends.map((month) => {
+    const done = unfinished.filter((it) => it.last_month === month);
+    return { month, names: done.map((it) => it.name), freed: sum(done), after: sum(unfinished.filter((it) => it.first_month <= month + 1 && it.last_month > month)) };
+  });
+  // Diperiksa tiap bulan, karena cicilan yang baru mulai nanti bisa membuatnya lewat lagi.
+  let safeAfter = null;
+  if (income && level(perMonth, income) !== 'HEALTHY') {
+    safeAfter = next - 1;
+    for (let month = next; month <= ends.at(-1); month++) {
+      if (level(sum(unfinished.filter((it) => it.first_month <= month && it.last_month >= month)), income) !== 'HEALTHY') safeAfter = month;
+    }
+  }
   return {
     income, perMonth, consumer, room,
     consumerRoom: Math.min(room, Math.max(0, Math.floor((income * SAFE_CONSUMER) / 100) - consumer)),
     outstanding: sum(unfinished, (it) => it.amount * remaining(it, today)),
     unsorted: unfinished.filter((it) => !it.kind).length,
-    /** Beban per bulan setelah tiap cicilan lunas. */
-    steps: ends.map((month) => ({
-      month, names: unfinished.filter((it) => it.last_month === month).map((it) => it.name),
-      after: sum(unfinished.filter((it) => it.first_month <= month + 1 && it.last_month > month)),
-    })),
+    steps,
+    /** Setelah bulan ini rasionya tetap di dalam batas. null bila sekarang sudah sehat atau penghasilan belum diisi. */
+    safeAfter,
   };
 }
 
