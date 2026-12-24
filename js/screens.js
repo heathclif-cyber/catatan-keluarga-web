@@ -345,6 +345,14 @@ export function walletForm(app, id) {
 
 // Catat
 
+/**
+ * iPhone menawarkan galeri, kamera, dan berkas dari satu tombol. Chrome di Android hanya langsung membuka galeri
+ * bila yang diminta gambar saja; dicampur PDF, yang muncul pilihan aplikasi lain.
+ */
+const FILE_PICKERS = /Android/.test(navigator.userAgent) ? [
+  ['Galeri', 'photo', { accept: 'image/*', multiple: true }], ['Kamera', 'camera', { accept: 'image/*', capture: 'environment' }], ['PDF', 'cat_bill', { accept: 'application/pdf', multiple: true }],
+] : [['Foto atau PDF', 'camera', { accept: 'image/*,application/pdf', multiple: true }]];
+
 export function editor(app, id) {
   const { ledger } = app;
   // Alamatnya id transaksi, atau {id, month} untuk membayar tagihan.
@@ -358,11 +366,14 @@ export function editor(app, id) {
     notice.classList.toggle('recorded', recorded);
     notice.replaceChildren(...(text ? [h('p', {}, text), action && h('button.link', { onclick: onaction }, action)].filter(Boolean) : []));
   };
-  const camera = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true, 'aria-label': 'Foto atau PDF', onchange: () => {
-    const files = [...camera.files];
-    camera.value = '';
-    if (files.length) scan(files);
-  } });
+  const uploads = FILE_PICKERS.map(([label, name, kind]) => {
+    const input = h('input', { type: 'file', hidden: true, 'aria-label': label, ...kind, onchange: () => {
+      const files = [...input.files];
+      input.value = '';
+      if (files.length) scan(files);
+    } });
+    return { label, name, input };
+  });
   let reading = false;
 
   async function scan(files) {
@@ -422,7 +433,7 @@ export function editor(app, id) {
     amount.classList.toggle('blank', !entry.digits);
     const canMove = entry.id && entry.type === 'EXPENSE' && ledger.transaction(entry.id)?.type === 'EXPENSE' && !ledger.transaction(entry.id).installment_id;
     const blank = !entry.id && !entry.note && !entry.digits && !reading;
-    shortcuts.replaceChildren(...(canMove ? [h('button.chip', { onclick: () => app.swap('ubah-cicilan', { from: entry.id }) }, 'Jadikan cicilan')] : []), ...(blank ? [h('button.chip.photo', { onclick: () => camera.click() }, icon('camera', 18), 'Foto atau PDF')] : []), ...(blank ? entry.shortcuts() : [])
+    shortcuts.replaceChildren(...(canMove ? [h('button.chip', { onclick: () => app.swap('ubah-cicilan', { from: entry.id }) }, 'Jadikan cicilan')] : []), ...(blank ? uploads.map(({ label, name, input }) => h('button.chip.photo', { onclick: () => input.click() }, icon(name, 18), label)) : []), ...(blank ? entry.shortcuts() : [])
       .map((text) => h('button.chip', { onclick: change(() => { note.value = text; entry.setNote(text); }) }, text)));
     const options = walletOptions(ledger);
     const day = dayFromMillis(entry.occurredAt);
@@ -457,7 +468,7 @@ export function editor(app, id) {
       await ledger.setDeleted('transactions', entry.id, true);
       app.back();
       toast('Transaksi dihapus', () => app.act(() => ledger.setDeleted('transactions', entry.id, false)));
-    }) }, icon('delete', 24)) : h('span.round')), amount, h('.pad', {}, note), shortcuts, camera,
+    }) }, icon('delete', 24)) : h('span.round')), amount, h('.pad', {}, note), shortcuts, ...uploads.map((it) => it.input),
   h('.entry-body', {}, h('.entry-scroll', {}, notice, pickers, basket, grid), keypad, save));
   render();
   if (bill?.card) tell('Isi sesuai yang dibayar. Dicatat sebagai transfer, jadi tidak dihitung sebagai pengeluaran lagi.');
