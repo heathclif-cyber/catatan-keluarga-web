@@ -5,6 +5,7 @@ import {
   bar, bigAmount, categoryIcon, confirmSheet, empty, field, formHeader, h, icon, panel, panelHeader, picker, pickerBox, tile, toast, walletIcon,
 } from './dom.js';
 import { Entry } from './entry.js';
+import { BUDGET_CATEGORIES, NOT_BUDGETED, budgetAdvice, budgetStatus, budgetUsed, suggestBudget } from './budget.js';
 import { FamilyError } from './client.js';
 import { billDue, billStatus, firstBillMonth, looksLikeBill, usuallyVaries } from './bill.js';
 import { DEBT_KINDS, LEVELS, SAFE_CONSUMER, debtSummary, estimateIncome, level, percent } from './debt.js';
@@ -96,6 +97,7 @@ export function home(app) {
         : panel({}, empty('Mulai dari satu catatan', 'Tekan tombol + lalu tulis apa saja yang baru dibeli, misalnya kopi 25rb.'))),
       ledger.preferences.installHint && installPanel(app, () => app.act(() => ledger.setPreference({ installHint: false }))),
       !ledger.preferences.setupDone && walletSetup(app, wallets),
+      ledger.budget.amount > 0 && budgetPanel(app, now, mask),
       h('div', {}, h('.outside', {}, panelHeader('Dompet', mask(totalMoney(wallets)), () => app.tab('dompet'))),
         h('.wallets', {}, wallets.map((it, index) => walletCard(it, index, hidden, () => app.tab('dompet'))))),
       cardPanel(app, ledger.cards(now).filter((it) => it.needsPayment), now, mask),
@@ -222,6 +224,7 @@ export function reports(app) {
       h('.month', {}, h('h1', {}, period.label), h('button.round', { onclick: move(-1), 'aria-label': 'Periode sebelumnya' }, icon('prev', 24)),
         h('button.round', { onclick: move(1), disabled: !state.hasNext, 'aria-label': 'Periode berikutnya' }, icon('next', 24))),
       !state.hasNext && healthPanel(app, today()),
+      !state.hasNext && budgetPanel(app, today()),
       !state.hasNext && pricesPanel(app),
       fees.length > 0 && feePanel(app, fees),
       max > 0 && panel({ title: `Pengeluaran 6 ${period.unit}` }, h('.history', {}, state.history.map((it, index) =>
@@ -726,6 +729,58 @@ function simulationPanel(ledger) {
   // Hasilnya di atas isian, supaya tidak tertutup keyboard.
   const root = panel({ title: 'Coba cicilan baru' }, h('.pad.gap', {}, result, field('Nominal per bulan', amountInput('', (digits) => { amount = Number(digits); render(); }))));
   return { root, render };
+}
+
+const BUDGET_LEVELS = { OK: ['Aman', 'var(--income)'], NEAR: ['Hati-hati', 'var(--marker)'], OVER: ['Lewat', 'var(--error)'] };
+
+function budgetPanel(app, now, mask = rupiah) {
+  const { budget } = app.ledger;
+  const it = budgetStatus(budget, budget.amount ? app.ledger.budgetSpending(budget.categories, now) : [], now);
+  if (!it) {
+    return panel({ title: 'Anggaran mingguan' }, h('.pad.gap', {},
+      h('p.muted', {}, 'Tentukan jatah belanja seminggu supaya tidak berlebihan. Sisanya terlihat di Beranda.'),
+      h('button.tonal', { onclick: () => app.open('anggaran') }, 'Buat anggaran')));
+  }
+  const [label, color] = BUDGET_LEVELS[it.level];
+  return panel({ title: 'Belanja minggu ini', action: 'Atur', onaction: () => app.open('anggaran') }, h('.pad.budget', {},
+    h('.check-top', {}, h('b', {}, `${it.left < 0 ? 'Lewat' : 'Sisa'} ${mask(Math.abs(it.left))}`), it.level !== 'OVER' && h('span.level', { css: { '--color': color } }, label)),
+    bar(it.allowance ? Math.min(1, it.spent / it.allowance) : 1, color),
+    h('p', {}, budgetAdvice(it, mask)), h('p.muted.small', {}, budgetUsed(it, mask))));
+}
+
+export function budgetForm(app) {
+  const { ledger } = app;
+  const { budget } = ledger;
+  const names = ledger.categories('EXPENSE').map((it) => it.name).filter((it) => !NOT_BUDGETED.includes(it));
+  const chosen = new Set((budget.amount ? budget.categories : BUDGET_CATEGORIES).filter((it) => names.includes(it)));
+  const first = ledger.firstExpenseDay();
+  let digits = budget.amount ? String(budget.amount) : '';
+  const save = h('button.main', { onclick: () => app.once(async () => { await ledger.setBudget(Number(digits), [...chosen]); app.back(); }) });
+  const change = (value) => {
+    digits = value;
+    save.disabled = !Number(digits) || !chosen.size;
+    save.textContent = !Number(digits) ? 'Isi jatahnya dulu' : chosen.size ? 'Simpan' : 'Pilih kategorinya dulu';
+  };
+  const input = amountInput(digits, change);
+  const advice = h('.gap');
+  const chips = h('.chips');
+  const render = () => {
+    chips.replaceChildren(...names.map((name) => h(`button.chip${chosen.has(name) ? '.on' : ''}`, {
+      'aria-pressed': String(chosen.has(name)), onclick: () => { if (!chosen.delete(name)) chosen.add(name); render(); },
+    }, name)));
+    const it = suggestBudget(ledger.budgetSpending([...chosen]), first, today());
+    advice.replaceChildren(...it ? [
+      h('button.tonal', { onclick: () => { input.value = group(it.amount); change(String(it.amount)); } }, `Pakai saran, ${rupiah(it.amount)}`),
+      h('p.muted.small', {}, `Biasanya ${rupiah(it.average)} seminggu, dari ${it.weeks} minggu terakhir. Sarannya dikurangi 10%.`),
+    ] : chosen.size ? [h('p.muted.small', {}, 'Saran nominal muncul setelah ada dua minggu penuh catatan belanja.')] : []);
+    change(digits);
+  };
+  render();
+  return { root: h('.page.form', {}, formHeader('Anggaran mingguan', app.back),
+    h('p', {}, 'Jatah belanja dari Senin sampai Minggu. Cicilan, tagihan, dan transfer tidak dihitung.'),
+    field('Jatah per minggu', input), advice, h('p', {}, h('b', {}, 'Yang dihitung')), chips, save,
+    budget.amount > 0 && h('button.link', { onclick: () => app.once(async () => { await ledger.setBudget(0, []); app.back(); }) }, 'Berhenti pakai anggaran'),
+    h('p.muted.small', {}, 'Kalau lewat, jatah minggu depannya berkurang. Kalau sisa, tidak ditambahkan, supaya jadi tabungan. Anggaran ini untuk belanja semua anggota keluarga.')) };
 }
 
 export function incomeForm(app) {

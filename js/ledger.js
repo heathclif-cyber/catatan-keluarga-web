@@ -1,6 +1,7 @@
 // Aturan pencatatan, sama dengan LedgerRepository.kt dan Installments.kt di Android.
 import { cardStatus, isCard, isCardFee } from './card.js';
 import { billPayment, paymentId } from './bill.js';
+import { NO_BUDGET, WEEKS, mondayOf } from './budget.js';
 import { dayFromMillis, dayInMonth, monthOf, parts, startMillis } from './dates.js';
 import { nameId, newId } from './ids.js';
 import { installmentNumber } from './numbered.js';
@@ -100,6 +101,29 @@ export class Ledger {
       const { session } = this;
       setMeta({ session: { ...session, income, incomeAt: Math.max(this.now(), (session.incomeAt ?? 0) + 1), incomePending: true } });
     });
+  }
+
+  /** {amount, categories, at}; amount 0 berarti tidak dianggarkan. */
+  get budget() { return this.session.budget ?? NO_BUDGET; }
+
+  setBudget(amount, categories) {
+    return this.store.write(({ setMeta }) => setMeta({
+      session: { ...this.session, budget: { amount, categories, at: Math.max(this.now(), this.budget.at + 1) }, budgetPending: true },
+    }));
+  }
+
+  /** Belanja [names] sejak beberapa minggu lalu. Cicilan dan tagihan punya jadwal sendiri, jadi tidak ikut. */
+  budgetSpending(names, today = dayFromMillis(this.now())) {
+    const monday = mondayOf(today);
+    return this.between(monday - WEEKS * 7, monday + 7)
+      .filter((it) => it.type === 'EXPENSE' && !it.installment_id && names.includes(this.categoryName(it.category_id)))
+      .map((it) => ({ day: dayFromMillis(it.occurred_at), amount: it.amount }));
+  }
+
+  /** Hari pertama ada pengeluaran, null bila belum ada. */
+  firstExpenseDay() {
+    const first = this.transactions().filter((it) => it.type === 'EXPENSE').pop();
+    return first ? dayFromMillis(first.occurred_at) : null;
   }
 
   /** Dihitung sekali untuk setiap versi data. */

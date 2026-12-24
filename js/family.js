@@ -1,5 +1,6 @@
 // Grup keluarga dan sinkronisasinya, sama dengan FamilyRepository.kt.
 // Untuk baris yang sama, updated_at terbesar yang menang, di server maupun di HP.
+import { NO_BUDGET } from './budget.js';
 import { knownNames } from './prices.js';
 import { FamilyError, OfflineError, ServerError, SignedOutError } from './client.js';
 import { toIso, today } from './dates.js';
@@ -67,7 +68,8 @@ export class Family {
 
   pendingCount() {
     const household = this.ledger.session.householdId;
-    let count = this.ledger.session.incomePending ? 1 : 0;
+    const { incomePending, budgetPending } = this.ledger.session;
+    let count = (incomePending ? 1 : 0) + (budgetPending ? 1 : 0);
     for (const table of TABLES) for (const row of this.store.tables[table].values()) if (row.pending && row.household_id === household) count++;
     return count;
   }
@@ -206,7 +208,7 @@ export class Family {
       await this.store.write((write) => {
         this.#receive(write, page);
         const { session, members } = this.ledger;
-        const next = { ...session, rev: page.rev, householdName: page.household.name, ...newerIncome(session, page.household) };
+        const next = { ...session, rev: page.rev, householdName: page.household.name, ...newerIncome(session, page.household), ...newerBudget(session, page.household) };
         if (!page.more) next.format = this.#format;
         const changed = JSON.stringify(next) !== JSON.stringify(session)
           || JSON.stringify(members) !== JSON.stringify(page.household.members);
@@ -287,14 +289,18 @@ export class Family {
         }
         return [table, rows];
       }));
-      const { income, incomeAt, incomePending } = this.ledger.session;
-      if (!incomePending && TABLES.every((table) => !batch[table].length)) return;
+      const { income, incomeAt, incomePending, budgetPending } = this.ledger.session;
+      const { budget } = this.ledger;
+      if (!incomePending && !budgetPending && TABLES.every((table) => !batch[table].length)) return;
       const changes = Object.fromEntries(TABLES.map((table) => [table, batch[table].map(({ pending, household_id, ...row }) => row)]));
       if (incomePending) changes.income = { amount: income, updated_at: incomeAt };
+      if (budgetPending) changes.budget = { amount: budget.amount, categories: budget.categories, updated_at: budget.at };
       await this.client.call('sync_push', { p_household: householdId, p_changes: changes });
       await this.store.write(({ put, setMeta }) => {
         const { session } = this.ledger;
-        if (incomePending && session.incomeAt === incomeAt) setMeta({ session: { ...session, incomePending: false } });
+        setMeta({ session: {
+          ...session, incomePending: session.incomePending && session.incomeAt !== incomeAt, budgetPending: Boolean(session.budgetPending) && this.ledger.budget.at !== budget.at,
+        } });
         for (const table of TABLES) {
           for (const sent of batch[table]) {
             // Yang diubah lagi selama pengiriman tetap ditandai belum terkirim.
@@ -390,7 +396,7 @@ export class Family {
 
   #enter({ setMeta }, household, account, rev) {
     setMeta({
-      session: { householdId: household.id, memberId: account.id, shared: true, householdName: household.name, rev, ...incomeOnEntry(this.ledger.session, household) },
+      session: { householdId: household.id, memberId: account.id, shared: true, householdName: household.name, rev, ...incomeOnEntry(this.ledger.session, household), ...budgetOnEntry(this.ledger.session, household) },
       members: household.members,
       preferences: { ...this.ledger.preferences, setupDone: true },
     });
@@ -400,9 +406,10 @@ export class Family {
   #detach() {
     return this.store.write((write) => {
       const { memberId, income = 0, incomeAt = 0 } = this.ledger.session;
+      const { budget } = this.ledger;
       const household = newId();
       this.#move(write, household, memberId);
-      write.setMeta({ session: { householdId: household, memberId, shared: false, householdName: '', rev: 0, income, incomeAt, incomePending: false }, members: [] });
+      write.setMeta({ session: { householdId: household, memberId, shared: false, householdName: '', rev: 0, income, incomeAt, incomePending: false, budget, budgetPending: false }, members: [] });
     });
   }
 }
@@ -419,6 +426,18 @@ function incomeOnEntry(session, household) {
   if (household.id === session.householdId) return newerIncome(session, household);
   // Angka yang sudah dipakai keluarga tidak diganti oleh angka pribadi anggota yang baru masuk.
   return newerIncome(session.shared || household.income_updated_at ? NO_INCOME : session, household);
+}
+
+/** Aturannya sama dengan penghasilan. */
+function newerBudget({ budget = NO_BUDGET, budgetPending = false }, household) {
+  const at = household.budget_updated_at;
+  if (at === undefined) return { budget, budgetPending };
+  return at >= budget.at ? { budget: { amount: household.budget, categories: household.budget_categories, at }, budgetPending: false } : { budget, budgetPending: true };
+}
+
+function budgetOnEntry(session, household) {
+  if (household.id === session.householdId) return newerBudget(session, household);
+  return newerBudget(session.shared || household.budget_updated_at ? {} : session, household);
 }
 
 const RECEIPT_PROBLEMS = {

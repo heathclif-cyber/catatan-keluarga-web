@@ -51,6 +51,9 @@ main { position: fixed; inset: 0; max-width: 560px; margin: auto; overflow: hidd
 .gap { display: grid; gap: 12px; padding-bottom: 8px; }
 .pad p + p { margin-top: 6px; }
 .gap p + p { margin-top: 0; }
+.budget { display: grid; gap: 8px; padding-bottom: 8px; }
+.budget p + p { margin-top: 0; }
+.budget .check-top b { font-size: 20px; }
 .link { min-height: 44px; padding: 0 12px; border-radius: 14px; color: var(--primary); font-size: 14px; font-weight: 600; }
 .danger { color: var(--error); }
 .round { display: grid; place-items: center; width: 48px; height: 48px; flex: none; border-radius: 50%; }
