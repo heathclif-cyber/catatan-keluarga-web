@@ -117,7 +117,7 @@ const COMMON_WALLETS = [['BCA', 'BANK'], ['BRI', 'BANK'], ['Mandiri', 'BANK'], [
 
 function walletSetup(app, wallets) {
   const taken = wallets.map((it) => it.name.toLowerCase());
-  return panel({}, h('.pad', {}, h('h2', {}, 'Dompet apa saja yang dipakai?'), h('p.muted', {}, 'Sentuh untuk menambahkan. Saldonya bisa diisi nanti.'),
+  return panel({}, h('.pad.gap', {}, h('div', {}, h('h2', {}, 'Dompet apa saja yang dipakai?'), h('p.muted', {}, 'Sentuh untuk menambahkan. Saldonya bisa diisi nanti.')),
     h('.chips', {}, COMMON_WALLETS.filter(([name]) => !taken.includes(name.toLowerCase())).map(([name, kind]) =>
       h('button.chip', { onclick: () => app.act(() => app.ledger.saveWallet({ name, kind, initialBalance: 0 })) }, name))),
     h('button.tonal', { onclick: () => app.act(() => app.ledger.setPreference({ setupDone: true })) }, 'Selesai')));
@@ -845,11 +845,14 @@ export function installments(app) {
       ledger.installmentPlans().length > 0 && movePanel(app, ledger.installmentPlans()),
       ratioPanel(app, debt),
       !items.length && panel({}, empty('Belum ada cicilan', 'Isi sekali saja. Setiap jatuh tempo, saldo dompet berkurang sendiri sampai bulan terakhir.')),
-      ...active.map((it) => {
+      active.length > 0 && panel({ title: 'Cicilan berjalan' }, active.map((it) => {
         const left = remaining(it, now);
-        return panel({}, installmentRow(it, `${DEBT_KINDS[it.kind]?.[0] ?? 'Jenis belum dipilih'}, tanggal ${it.day_of_month} dari ${ledger.walletName(it.wallet_id)}`, rupiah(it.amount), edit(it)),
-          h('.pad', {}, bar(1 - left / months(it), COLORS[1]), h('p.muted.small', {}, `${left} kali lagi (${rupiah(it.amount * left)}), sampai ${monthLabel(it.last_month)}`)));
-      }),
+        return h('button.debt', { onclick: edit(it) },
+          h('span.step-top', {}, h('b', {}, it.name), h('b', {}, rupiah(it.amount))),
+          h('small', {}, `${DEBT_KINDS[it.kind]?.[0] ?? 'Jenis belum dipilih'}, tanggal ${it.day_of_month} dari ${ledger.walletName(it.wallet_id)}`),
+          bar(1 - left / months(it), COLORS[1]),
+          h('span.step-top', {}, h('small', {}, `${left} kali lagi, sampai ${monthShort(it.last_month)} ${Math.floor(it.last_month / 12)}`), h('small', {}, `Sisa ${rupiah(it.amount * left)}`)));
+      })),
       h('button.tonal', { onclick: () => app.open('ubah-cicilan') }, 'Tambah cicilan'),
       h('p.muted.small', {}, 'Cicilan yang terlanjur dicatat sebagai pengeluaran: buka catatannya di Transaksi, lalu tekan Jadikan cicilan.'),
       debt.steps.length > 0 && stepsPanel(debt, isOpen, () => { isOpen = true; render(); }),
