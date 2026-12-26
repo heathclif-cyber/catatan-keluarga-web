@@ -49,7 +49,7 @@ export const walletIcon = (kind) => ({ CASH: 'cash', EWALLET: 'phone', CREDIT: '
 /** Nominal besar yang mengecil sendiri supaya selalu muat satu baris. */
 export function bigAmount(text) {
   const size = Math.min(40, 340 / (text.length * 0.6));
-  return h('p.big', { css: { 'font-size': `${size}px` } }, text);
+  return h('p.big', { css: { 'font-size': `min(${size}px, ${155 / text.length}vw)` } }, text);
 }
 
 export const tile = (name, className = '') => h(`span.tile${className}`, {}, icon(name));
